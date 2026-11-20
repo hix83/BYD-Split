@@ -110,6 +110,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
     private boolean released;
     private volatile boolean hostActive=true;
     private boolean needsTaskRestore;
+    private int restoreInFlightGeneration=-1;
     private volatile VoiceState voiceState = VoiceState.IDLE;
 
     private enum VoiceState {
@@ -1257,8 +1258,12 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
     }
 
     void setHostActive(boolean active){
-        if(hostActive==active||released)return;
-        hostActive=active;appSwitchGeneration++;
+        if(released)return;
+        if(hostActive==active){
+            if(active&&needsTaskRestore)post(()->attachSurfaceOrCreateDisplay(surfaceView.getHolder()));
+            return;
+        }
+        hostActive=active;appSwitchGeneration++;restoreInFlightGeneration=-1;
         clearTransitionSnapshot();resetInteractiveState();
         if(!active){
             needsTaskRestore=true;
@@ -1274,15 +1279,8 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
         }else{
             post(()->{
                 if(!hostActive||released)return;
-                boolean restoreExisting=virtualDisplay!=null;
+                needsTaskRestore=true;
                 attachSurfaceOrCreateDisplay(surfaceView.getHolder());
-                if(restoreExisting&&virtualDisplay!=null){
-                    int display=virtualDisplay.getDisplay().getDisplayId();
-                    needsTaskRestore=false;
-                    shellBridgeClient.restoreOnDisplay(entry.component.flattenToString(),display,success->{
-                        if(!success)Log.w(TAG,paneName+" task restore not confirmed");
-                    });
-                }
             });
         }
     }
@@ -1536,14 +1534,30 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
             return;
         }
 
-        int displayId = virtualDisplay.getDisplay().getDisplayId();
-        String launchedComponent = entry.component.flattenToString();
-        java.util.function.Consumer<Boolean> finished=success->post(()->{
-            if(success){Log.i(TAG,entry.component+" -> display "+displayId);postDelayed(()->cacheDisplayedFrame(launchedComponent),80);}
-            else showFailure(getResources().getString(R.string.bridge_unavailable));
-        });
-        if(needsTaskRestore){needsTaskRestore=false;shellBridgeClient.restoreOnDisplay(launchedComponent,displayId,finished);}
-        else shellBridgeClient.launchOnDisplay(launchedComponent,displayId,finished);
+        needsTaskRestore=true;
+        restoreAttachedTask(true);
+    }
+
+    private void restoreAttachedTask(boolean retry) {
+        if(!hostActive||released||virtualDisplay==null||!surfaceView.getHolder().getSurface().isValid())return;
+        final int generation=appSwitchGeneration,display=virtualDisplay.getDisplay().getDisplayId();
+        final String component=entry.component.flattenToString();
+        if(restoreInFlightGeneration==generation)return;
+        restoreInFlightGeneration=generation;
+        shellBridgeClient.restoreOnDisplay(component,display,success->post(()->{
+            if(released||!hostActive||generation!=appSwitchGeneration||virtualDisplay==null
+                    ||virtualDisplay.getDisplay().getDisplayId()!=display
+                    ||!entry.component.flattenToString().equals(component))return;
+            restoreInFlightGeneration=-1;
+            needsTaskRestore=!success;
+            if(success){
+                Log.i(TAG,component+" restored -> display "+display);
+                postDelayed(()->{if(!released&&hostActive&&generation==appSwitchGeneration)cacheDisplayedFrame(component);},80);
+            }else if(retry){
+                // One extra attempt handles a wake/readiness race; never poll while sleeping.
+                postDelayed(()->{if(!released&&hostActive&&generation==appSwitchGeneration&&needsTaskRestore)restoreAttachedTask(false);},350);
+            }else showFailure(getResources().getString(R.string.bridge_unavailable));
+        }));
     }
 
     private void attachSurfaceOrCreateDisplay(SurfaceHolder holder) {
@@ -1563,6 +1577,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
                 getHeight(),
                 getResources().getDisplayMetrics().densityDpi);
         virtualDisplay.setSurface(surface);
+        if(needsTaskRestore)restoreAttachedTask(true);
         Log.i(TAG, paneName + " surface attached to existing display "
                 + virtualDisplay.getDisplay().getDisplayId());
     }

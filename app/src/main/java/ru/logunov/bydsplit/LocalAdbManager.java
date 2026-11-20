@@ -36,6 +36,7 @@ final class LocalAdbManager {
     private final Context context;
     private final LocalAdbClient client;
     private volatile HelperSession embeddedLaunchSession;
+    private HelperSession inputBridgeOwner;
     private volatile Object embeddedLaunchOwner;
 
     void cancelEmbeddedLaunch(Object owner) {
@@ -126,7 +127,9 @@ final class LocalAdbManager {
     }
 
     synchronized boolean startHelpers(boolean includeSteering) {
-        if(!AppPreferences.isDemoModeEnabled(context)&&!VehicleSleepController.get(context).automationAllowed())return false;
+        if(!AppPreferences.isDemoModeEnabled(context)
+                &&!VehicleSleepController.get(context).automationAllowed()
+                &&(includeSteering||!MainActivity.foregroundInputAllowed()))return false;
         HelperSession owner = HelperSession.current();
         if (owner == null || !owner.isOpen()) return false;
         String apk = context.getApplicationInfo().sourceDir;
@@ -135,7 +138,8 @@ final class LocalAdbManager {
             return false;
         }
         try {
-            String command = daemonCommand(apk,
+            String command = "";
+            if(inputBridgeOwner!=owner || !inputBridgeAlive())command=daemonCommand(apk,
                     "ru.logunov.bydsplit.ShellInputDaemon",
                     "byd-split-input.log", owner.arguments().trim());
             if (includeSteering) {
@@ -152,12 +156,23 @@ final class LocalAdbManager {
                     + "cmd notification allow_listener ru.logunov.bydsplit/ru.logunov.bydsplit.MaxCallNotificationService; "
                     + command;
             client.shellV2(command);
+            inputBridgeOwner=owner;
             return owner.isOpen();
         } catch (Exception error) {
             client.close();
             Log.e(TAG, "Cannot start embedded helpers", error);
             return false;
         }
+    }
+
+    private boolean inputBridgeAlive() {
+        try(java.net.Socket socket=new java.net.Socket()){
+            socket.connect(new java.net.InetSocketAddress("127.0.0.1",37528),200);
+            socket.setSoTimeout(300);
+            socket.getOutputStream().write("BYD_FAST_PING_V1 d5c7a1429b68460e\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            return "OK".equals(new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream())).readLine());
+        }catch(Exception error){return false;}
     }
 
     synchronized boolean launchOnDisplay(

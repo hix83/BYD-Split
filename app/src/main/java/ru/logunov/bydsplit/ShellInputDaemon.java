@@ -41,8 +41,7 @@ public final class ShellInputDaemon {
         Method setDisplayId = android.view.InputEvent.class.getDeclaredMethod(
                 "setDisplayId", int.class);
 
-        try (ServerSocket server = new ServerSocket(
-                PORT, 8, InetAddress.getByName("127.0.0.1"))) {
+        try (ServerSocket server = bindInputSocket()) {
             while (true) {
                 try (Socket socket = server.accept()) {
                     handle(socket, inputManager, inject, setDisplayId);
@@ -51,6 +50,20 @@ public final class ShellInputDaemon {
                 }
             }
         }
+    }
+
+    private static ServerSocket bindInputSocket() throws Exception {
+        // The previous owner may still be exiting after wake. This is a bounded startup wait,
+        // never a daemon restart loop; closing the owner also terminates this wait.
+        for(int attempt=0;attempt<25;attempt++){
+            ServerSocket server=new ServerSocket();
+            try{
+                server.setReuseAddress(true);
+                server.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"),PORT),8);
+                return server;
+            }catch(java.net.BindException busy){server.close();if(attempt==24)throw busy;Thread.sleep(100);}
+        }
+        throw new IllegalStateException("Input socket unavailable");
     }
 
     private static void handle(Socket socket, Object manager, Method inject,

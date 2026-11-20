@@ -118,6 +118,7 @@ public final class MainActivity extends Activity {
     private ParkingCameraAutomation cameraAutomation;
     private ClusterMusicBridge clusterMusicBridge;
     private HelperSession helperSession;
+    private boolean helperInputStarted, helperSteeringStarted;
     private VehicleSleepController sleepController;
 
     @Override
@@ -154,16 +155,6 @@ public final class MainActivity extends Activity {
         farAppIndex = readIndex(
                 AppPreferences.KEY_FAR_APP_INDEX, farApps);
         updateCurrentEntries();
-        // Embedded displays need the shell input bridge even in demo mode.
-        // Demo mode only disables vehicle/steering integration; without the
-        // input daemon both panes still render but silently ignore touches.
-        shellBridgeClient.bootstrap(
-                !AppPreferences.isDemoModeEnabled(this), success -> {
-                    if (!success) {
-                        android.util.Log.w("BYD_SPLIT",
-                            "Не удалось запустить ADB-помощники");
-                    }
-                });
         render();
         applySystemBarsMode();
         StatisticsService.sync(this);
@@ -208,8 +199,6 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
-        shellBridgeClient.setHostActive(true);
-        for(EmbeddedAppPane pane:new ArrayList<>(activePanes))if(pane.isAttachedToWindow())pane.setHostActive(true);
         if (classicMusicGlow != null) classicMusicGlow.setActive(!DockConfiguration.dynamic(this));
         if (dynamicDock != null) dynamicDock.setActive(DockConfiguration.dynamic(this));
         BatteryWatchService.sync(this);
@@ -241,21 +230,39 @@ public final class MainActivity extends Activity {
 
     private void applyVehicleSleep() {
         if(sleepController==null)return;
-        boolean helpersAllowed=AppPreferences.isDemoModeEnabled(this)||sleepController.automationAllowed();
-        shellBridgeClient.setHostActive(resumed && helpersAllowed);
+        boolean demo=AppPreferences.isDemoModeEnabled(this);
+        // Visible apps are user-driven even in ACC/charging. Vehicle automation still requires READY.
+        boolean foreground=resumed && sleepController.pollingAllowed();
+        boolean helpersAllowed=foreground || (!demo && sleepController.automationAllowed());
+        boolean steeringNeeded=!demo && sleepController.automationAllowed();
+        shellBridgeClient.setHostActive(foreground);
+        for(EmbeddedAppPane pane:new ArrayList<>(activePanes))
+            if(pane.isAttachedToWindow())pane.setHostActive(foreground);
         if(helpersAllowed){
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             if(helperSession==null||!helperSession.isOpen()){
                 try{
                     helperSession=HelperSession.open();
-                    shellBridgeClient.bootstrap(!AppPreferences.isDemoModeEnabled(this),success->{
-                        if(!success)android.util.Log.w("BYD_SPLIT","Helpers not started after READY");
-                    });
+                    helperInputStarted=false;helperSteeringStarted=false;
                 }catch(Exception error){android.util.Log.e("BYD_SPLIT","Cannot resume helpers",error);}
+            }
+            if(helperSession!=null&&helperSession.isOpen()
+                    && (!helperInputStarted || (steeringNeeded&&!helperSteeringStarted))){
+                HelperSession owner=helperSession;
+                helperInputStarted=true;helperSteeringStarted|=steeringNeeded;
+                shellBridgeClient.bootstrap(steeringNeeded,success->runOnUiThread(()->{
+                    if(owner!=helperSession||!owner.isOpen())return;
+                    if(!success){helperInputStarted=false;helperSteeringStarted=false;
+                        android.util.Log.w("BYD_SPLIT","Foreground helpers not ready");}
+                }));
             }
         }else{
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            if(helperSession!=null&&helperSession.isOpen()){android.util.Log.i("BYD_SLEEP","Input helpers owner closed: "+sleepController.mode());helperSession.close();}
+            if(helperSession!=null&&helperSession.isOpen()){
+                android.util.Log.i("BYD_SLEEP","Input helpers owner closed: "+sleepController.mode());
+                helperSession.close();
+            }
+            helperInputStarted=false;helperSteeringStarted=false;
         }
         boolean active=resumed&&sleepController.pollingAllowed();
         if(classicMusicGlow!=null)classicMusicGlow.setActive(active);
@@ -265,6 +272,12 @@ public final class MainActivity extends Activity {
         if(internalPage instanceof StatisticsView)((StatisticsView)internalPage).setActive(active);
         if(sleepController.pollingAllowed()&&helperSession!=null&&helperSession.isOpen())AdbRecovery.get(this).start();
         else AdbRecovery.get(this).stop();
+    }
+
+    static boolean foregroundInputAllowed() {
+        MainActivity activity=currentActivity.get();
+        return activity!=null && activity.resumed && !activity.isFinishing()
+                && activity.sleepController!=null && activity.sleepController.pollingAllowed();
     }
 
     @Override
@@ -333,6 +346,7 @@ public final class MainActivity extends Activity {
     protected void onStop(){
         shellBridgeClient.setHostActive(false);
         for(EmbeddedAppPane pane:new ArrayList<>(activePanes))pane.setHostActive(false);
+        applyVehicleSleep();
         super.onStop();
     }
 

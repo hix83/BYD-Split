@@ -34,14 +34,20 @@ final class ShellBridgeClient {
     private final AtomicBoolean moveDrainScheduled = new AtomicBoolean();
     private final LocalAdbManager localAdb;
     private volatile boolean hostActive = true;
+    private volatile int hostGeneration;
+    interface LaunchAction { boolean launch(String component,String pkg,int display,java.util.function.BooleanSupplier allowed,Object owner); }
+    private final LaunchAction launchAction;
 
     void setHostActive(boolean active) {
+        if(hostActive!=active)hostGeneration++;
         hostActive = active;
         if (!active) localAdb.cancelEmbeddedLaunch(this);
     }
 
-    ShellBridgeClient(Context context) {
+    ShellBridgeClient(Context context) { this(context,null); }
+    ShellBridgeClient(Context context,LaunchAction action) {
         localAdb = LocalAdbManager.get(context);
+        launchAction=action==null?localAdb::launchOnDisplay:action;
     }
 
     void bootstrap(boolean includeSteering, Consumer<Boolean> callback) {
@@ -82,18 +88,20 @@ final class ShellBridgeClient {
             callback.accept(false);
             return;
         }
+        final int requestedGeneration=hostGeneration;
+        java.util.function.BooleanSupplier allowed=()->hostActive&&hostGeneration==requestedGeneration;
         executor.execute(() -> {
-            if (!hostActive) { callback.accept(false); return; }
+            if (!allowed.getAsBoolean()) { callback.accept(false); return; }
             int separator = componentName.indexOf('/');
             String packageName = componentName.substring(0, separator);
-            boolean success = localAdb.launchOnDisplay(
-                    componentName, packageName, displayId, () -> hostActive, this);
-            if (!success && hostActive) {
+            boolean success = launchAction.launch(
+                    componentName, packageName, displayId, allowed, this);
+            if (!success && allowed.getAsBoolean()) {
                 SystemClock.sleep(250);
-                success = localAdb.launchOnDisplay(
-                        componentName, packageName, displayId, () -> hostActive, this);
+                if(allowed.getAsBoolean())success = launchAction.launch(
+                        componentName, packageName, displayId, allowed, this);
             }
-            callback.accept(success);
+            callback.accept(success && allowed.getAsBoolean());
         });
     }
 
@@ -181,6 +189,7 @@ final class ShellBridgeClient {
     }
 
     private boolean sendCommand(String command, int port) {
+        if(!hostActive)return false;
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(
                     InetAddress.getByName("127.0.0.1"), port), 800);
