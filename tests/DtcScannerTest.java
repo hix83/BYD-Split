@@ -7,7 +7,7 @@ public final class DtcScannerTest {
     private static final class Clock implements DtcScanner.Clock {
         long at=1000;public long now(){return at;}public void sleep(long ms){at+=ms;}
     }
-    private static final class Device implements DtcScanner.Device {
+    private static class Device implements DtcScanner.Device {
         final Clock clock;int sent,closed;boolean silent,traffic,reject,foreign;final Queue<byte[]> queue=new ArrayDeque<>();
         Device(Clock clock){this.clock=clock;}
         public void register(){if(traffic)queue.add(new byte[]{1});}
@@ -57,6 +57,58 @@ public final class DtcScannerTest {
         clock=new Clock();device=new Device(clock);
         scan=new DtcScanner(device,clock,()->"",()->1,()->false,true).run(r->{});
         check(scan.reason.equals("not_ready")&&device.sent==0,"legacy scan allowed OFF");
+        check(DtcProtocol.diagnosticReadPowerAllowed(2, 1, Float.NaN), "READY read regression");
+        check(DtcProtocol.diagnosticReadPowerAllowed(0, 2, 0f), "parked AC read blocked");
+        check(DtcProtocol.diagnosticReadPowerAllowed(1, 4, 0f), "parked connected read blocked");
+        check(!DtcProtocol.diagnosticReadPowerAllowed(0, 1, 0f), "unplugged OFF read allowed");
+        check(!DtcProtocol.diagnosticReadPowerAllowed(-1, 2, 0f), "unknown power allowed");
+        check(!DtcProtocol.diagnosticReadPowerAllowed(0, 2, Float.NaN), "unknown speed allowed");
+        check(!DtcProtocol.diagnosticReadPowerAllowed(0, 2, 1f), "charging read while moving");
+        for (String invalid : new String[]{"", "7e0,7e0", "777", "7e0,", "7e0;foo"}) {
+            try { DtcProtocol.parseScanAddresses(invalid); throw new AssertionError("Invalid profile accepted"); }
+            catch (IllegalArgumentException expected) { }
+        }
+        clock = new Clock(); device = new Device(clock);
+        scan = new DtcScanner(device, clock, () -> "", () -> 1, () -> true, true)
+                .run(DtcProtocol.parseScanAddresses("782,7e0"), result -> {});
+        check(scan.state.equals("DONE") && device.sent == 4 && scan.results.size() == 2
+                && scan.results.get(0).address == 0x782 && scan.results.get(1).address == 0x7e0,
+                "profile did not restrict the scan to the selected addresses");
+        check(DtcProtocol.READ_ADDRESSES.length == 38, "incorrect coverage");
+        for (int address : DtcProtocol.READ_ADDRESSES) {
+            check(DtcProtocol.request(address, 0x22, 0xf1, 0x95)[6] == (byte) 0x95, "firmware read not available");
+            if (DtcProtocol.addressAllowed(address)) continue;
+            try { DtcProtocol.clearRequest(address, 0); throw new AssertionError("Read-only candidate was erasable"); }
+            catch (IllegalArgumentException expected) { }
+        }
+        DtcFirmware fw = DtcFirmware.parse(DtcProtocol.unhex("62F1959C4C1A090A01"));
+        check("4.00.12".equals(fw.version) && "2026-09-10".equals(fw.date), "firmware version/date");
+        check(DtcFirmware.parse(DtcProtocol.unhex("62F1949C4C1A090A01")) == null, "accepted wrong DID");
+        check("1.05.1".equals(DtcFirmware.parse(DtcProtocol.unhex("62F195312E30352E31")).version), "ASCII software");
+        check(DtcFirmware.parse(DtcProtocol.unhex("62F1959C4C1A0D0A01")).date.isEmpty(), "invalid date accepted");
+        check(fw.changedSince(DtcFirmware.parse(DtcProtocol.unhex("62F1959C4B1A090A01"))), "firmware changes missed");
+        Clock firmwareClock = new Clock();
+        ArrayDeque<byte[]> firmwareFrames = new ArrayDeque<>();
+        List<String> firmwareRequests = new ArrayList<>();
+        Device firmwareDevice = new Device(firmwareClock) {
+            @Override public int send(byte[] request) {
+                firmwareRequests.add(DtcProtocol.hex(request));
+                if (request[2] == 0x03) firmwareFrames.add(frame(0x703, DtcProtocol.unhex(
+                        request[6] == (byte) 0x94 ? "7F2231" : "62F1959C4C1A090A01")));
+                return 0;
+            }
+            @Override public byte[] poll(long ms) {
+                byte[] frame = firmwareFrames.poll();
+                firmwareClock.at += frame == null ? ms : 10;
+                return frame;
+            }
+        };
+        scan = new DtcScanner(firmwareDevice, firmwareClock, () -> "", () -> 1, () -> true, true)
+                .run(new int[]{0x703, 0x711}, true, result -> {});
+        check(firmwareRequests.equals(Arrays.asList("0A07030322F194", "0A07030322F195", "0A07110322F194")),
+                "firmware sent extra requests or queried software after silence");
+        check(scan.state.equals("DONE") && scan.results.get(0).software != null
+                && !scan.results.get(1).identified && firmwareDevice.closed == 1, "firmware results or cleanup");
         DtcDescriptions descriptions=new DtcDescriptions(new StringReader("1\tzh\tBrake sensor\n2\tzh\tDifferent text\n"),new StringReader("m\tDM\nn\tEV\n"),new StringReader("m\tBRAKES\tU116687\t1\nn\tBRAKES\tU116687\t2\n"),new StringReader("304\tm\n"));
         check(descriptions.lookup(304,"BRAKES","U1166-87").exact,"model-specific description lost");
         check(descriptions.lookup(999,"BRAKES","U1166-87")==null,"ambiguous similar description guessed");

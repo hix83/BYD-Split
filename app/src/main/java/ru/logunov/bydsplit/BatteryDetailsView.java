@@ -1,5 +1,7 @@
 package ru.logunov.bydsplit;
 
+import android.app.Activity;
+import android.app.Dialog;
 import android.content.Context;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
@@ -27,7 +29,11 @@ final class BatteryDetailsView extends LinearLayout {
     private boolean active;
     private final boolean demo;
     final boolean technical;
-    private DtcScanView dtcView;
+    private Dialog diagnosticsDialog;
+    private final Runnable coolantChanged=this::refreshCoolant;
+    private void refreshCoolant(){
+        if(active&&technical&&!demo)put("coolant",number(CoolantController.get(getContext()).current(),"°C",0));
+    }
     private final int text = getContext().getColor(R.color.text_primary), muted = getContext().getColor(R.color.text_secondary);
 
     BatteryDetailsView(Context context, Runnable close) {
@@ -52,7 +58,9 @@ final class BatteryDetailsView extends LinearLayout {
         LinearLayout content=new LinearLayout(context); content.setOrientation(VERTICAL);
         scroll.addView(content); addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if(technical) {
-            chart=null;dtcView=new DtcScanView(context);content.addView(dtcView); buildTechnical(content);
+            chart=null;
+            addDiagnosticsEntry(content);
+            buildTechnical(content);
         } else {
         row(content,new String[]{"soh","soc","power"},new String[]{"SOH · здоровье","SOC · заряд","Мощность батареи"});
         TextView explanation=label("SOH рассчитывает BMS автомобиля. Это состояние батареи относительно новой, а SOC — её текущий заряд.",12,muted);
@@ -82,6 +90,28 @@ final class BatteryDetailsView extends LinearLayout {
         TextView note=label("Ячейки и датчики показаны по номерам из потока BMS. Их физическое расположение в батарее пока не установлено. Напряжения собираются последовательно за полный цикл, а не одновременно. График истории показывает минимум и максимум температур за время просмотра. Недоступные данные обозначены прочерком.",13,muted);
         note.setPadding(dp(4),dp(14),dp(4),dp(10));content.addView(note);
         }
+    }
+    private void addDiagnosticsEntry(LinearLayout content) {
+        LinearLayout card = new LinearLayout(getContext());
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(14), dp(10), dp(14), dp(10));
+        card.setBackground(bg(ThemePalette.color(getContext(), 0xff252f3a, 0xffe8ecf0)));
+        TextView description = label("Ошибки, версии прошивок и отчёты по блокам", 14, muted);
+        card.addView(description, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        Button open = DtcScanView.button(getContext(), "Диагностика", true);
+        open.setOnClickListener(v -> {
+            if (diagnosticsDialog != null && diagnosticsDialog.isShowing()) return;
+            diagnosticsDialog = DtcScanView.show((Activity) getContext());
+            diagnosticsDialog.setOnDismissListener(dialog -> {
+                if (diagnosticsDialog == dialog) diagnosticsDialog = null;
+            });
+        });
+        LayoutParams buttonLayout = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        buttonLayout.setMarginStart(dp(12));
+        card.addView(open, buttonLayout);
+        LayoutParams cardLayout = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        cardLayout.topMargin = dp(10);
+        content.addView(card, cardLayout);
     }
     private void buildTechnical(LinearLayout content) {
         section(content,"Гибридная система DM-i");
@@ -170,8 +200,12 @@ final class BatteryDetailsView extends LinearLayout {
     private int dp(int n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     void setActive(boolean enabled) {
         enabled=enabled&&(demo||VehicleSleepController.get(getContext()).pollingAllowed());
-        if(dtcView!=null)dtcView.setActive(enabled);
+        if (!enabled && diagnosticsDialog != null) diagnosticsDialog.dismiss();
         if(active==enabled){syncCellReader();return;}active=enabled;generation++;
+        if(technical&&!demo){
+            if(enabled)CoolantController.get(getContext()).acquire(this,coolantChanged);
+            else CoolantController.get(getContext()).release(this);
+        }
         if(reader!=null){reader.shutdownNow();reader=null;}
         stopCellReader();
         removeCallbacks(freshnessTick);

@@ -36,8 +36,11 @@ public final class DtcBridge {
         try {
             owner=HelperLifetime.attach(args);
             final boolean erase=args.length==5&&"--erase".equals(args[0]);
-            if(!erase&&args.length!=3)throw new IllegalArgumentException("Invalid diagnostic operation");
-            HelperLifetime.limit(erase?125000:95000);
+            final boolean firmware = args.length == 5 && "--firmware".equals(args[0]);
+            final boolean read = firmware || args.length == 5 && "--read".equals(args[0]);
+            if (!erase && !read && args.length != 3) throw new IllegalArgumentException("Invalid diagnostic operation");
+            final int[] addressesToRead = read ? DtcProtocol.parseScanAddresses(args[1]) : DtcProtocol.ADDRESSES;
+            HelperLifetime.limit(erase ? 125_000 : DtcProtocol.scanBudget(addressesToRead.length) + 5_000);
             RandomAccessFile lockFile=new RandomAccessFile("/data/local/tmp/byd-split-dtc.lock","rw");
             FileLock lock=lockFile.getChannel().tryLock();
             if(lock==null){emit(new JSONObject().put("kind","finished").put("state","UNAVAILABLE").put("reason","diag_busy"));HelperLifetime.exit();return;}
@@ -59,7 +62,7 @@ public final class DtcBridge {
                         for(int i=0;i<parts.length;i++)addresses[i]=Integer.parseInt(parts[i],16);
                         DtcEraseEngine engine=new DtcEraseEngine(device,new DtcScanner.Clock(){public long now(){return SystemClock.elapsedRealtime();}public void sleep(long ms)throws Exception{Thread.sleep(ms);}},
                                 ()->property("sys.diagmgrsrv.task_bk"),()->read(1011,555745336),()->read(1023,315621408)==2,
-                                ()->{try{return Float.intBitsToFloat(ComfortCommandWriter.transact(auto,7,1013,-1807745016,0));}catch(Exception e){return Double.NaN;}},legacyFirmware());
+                                ()->{try{return Float.intBitsToFloat(ComfortCommandWriter.transact(auto,7,1013,-1807745016,0));}catch(Exception e){return Double.NaN;}},legacyFirmware(),modelCode);
                         final int[] progress={0};
                         DtcEraseEngine.Run run=engine.run(addresses,r->{try{emit(new JSONObject().put("kind","progress").put("mode","erase").put("done",++progress[0]).put("total",addresses.length*2).put("phase",r.reread==null?"erase":"reread"));}catch(Exception e){throw new IllegalStateException("owner_lost");}});
                         JSONArray cleared=new JSONArray();for(DtcEraseEngine.Result r:run.results)cleared.put(eraseResult(r));
@@ -67,11 +70,15 @@ public final class DtcBridge {
                         return;
                     }
                     DtcScanner scanner=new DtcScanner(device,new DtcScanner.Clock(){public long now(){return SystemClock.elapsedRealtime();}public void sleep(long ms)throws Exception{Thread.sleep(ms);}},
-                            ()->property("sys.diagmgrsrv.task_bk"),()->read(1011,555745336),()->read(1023,315621408)==2,legacyFirmware());
+                            ()->property("sys.diagmgrsrv.task_bk"),()->read(1011,555745336),DtcBridge::readPowerAllowed,legacyFirmware());
                     final int[] done={0};
-                    DtcScanner.Scan scan=scanner.run(r->{try{emit(new JSONObject().put("kind","progress").put("done",++done[0]).put("phase",done[0]==18?"details":"scan").put("result",result(r)));}catch(Exception error){throw new IllegalStateException("owner_lost");}});
-                    JSONArray rows=new JSONArray();for(DtcScanner.Result r:scan.results)rows.put(result(r));
-                    emit(new JSONObject().put("kind","finished").put("state",scan.state).put("reason",scan.reason).put("model",modelCode).put("results",rows).put("extrasReason",scan.extrasReason).put("at",System.currentTimeMillis()));
+                    DtcScanner.Scan scan=scanner.run(addressesToRead, firmware, r->{try{emit(new JSONObject().put("kind","progress").put("done",++done[0]).put("phase",!firmware&&done[0]==addressesToRead.length?"details":"scan").put("result",result(r)));}catch(Exception error){throw new IllegalStateException("owner_lost");}});
+                    JSONArray rows=new JSONArray();for (DtcScanner.Result r : scan.results) {
+                        JSONObject row = result(r);
+                        if (firmware) row.put("identified", r.identified).put("software", DtcProtocol.hex(r.software));
+                        rows.put(row);
+                    }
+                    emit(new JSONObject().put("kind","finished").put("state",scan.state).put("firmware",firmware).put("reason",scan.reason).put("model",modelCode).put("results",rows).put("extrasReason",scan.extrasReason).put("at",System.currentTimeMillis()));
                 }catch(Throwable error){android.util.Log.e("BYD_DTC","Scan failed",error);try{emit(new JSONObject().put("kind","finished").put("state","UNAVAILABLE").put("reason",error.getClass().getSimpleName()));}catch(Exception ignored){}}
                 finally {HelperLifetime.exit();}
             },"byd-dtc-scan").start();
@@ -79,6 +86,19 @@ public final class DtcBridge {
         }catch(Throwable error){android.util.Log.e("BYD_DTC","Startup failed",error);try{if(owner!=null)emit(new JSONObject().put("kind","finished").put("state","UNAVAILABLE").put("reason",error.getClass().getSimpleName()));}catch(Exception ignored){}}
         HelperLifetime.exit();
     }
+    private static boolean readPowerAllowed() {
+        int power = read(1023, 315621408);
+        if (power == 2) return true;
+        int cable = read(1009, 876609586);
+        float speed;
+        try {
+            speed = Float.intBitsToFloat(ComfortCommandWriter.transact(auto, 7, 1013, -1807745016, 0));
+        } catch (Exception error) {
+            return false;
+        }
+        return DtcProtocol.diagnosticReadPowerAllowed(power, cable, speed);
+    }
+
     /** Verified Song L DM-i legacy gateway; never enable guardless scans on arbitrary models. */
     private static boolean legacyFirmware(){
         return "161".equals(property("persist.sys.AutoType"))&&"DiLink5.0".equals(property("ro.product.device"));

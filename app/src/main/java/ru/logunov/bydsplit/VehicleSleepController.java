@@ -41,6 +41,10 @@ final class VehicleSleepController {
     VehicleSleepState.Mode mode() { return mode; }
     String describe(){return "mode="+mode+" observer="+observerLive+" state="+lastState;}
     boolean pollingAllowed() { return mode != VehicleSleepState.Mode.SLEEP; }
+    boolean diagnosticReadAllowed() {
+        VehicleSleepState.Mode current = mode;
+        return current == VehicleSleepState.Mode.RUNNING || current == VehicleSleepState.Mode.CHARGING;
+    }
     boolean automationAllowed() { return mode == VehicleSleepState.Mode.RUNNING; }
     boolean gpsAllowed() { return mode == VehicleSleepState.Mode.RUNNING || mode == VehicleSleepState.Mode.UNKNOWN; }
     void addListener(Object owner, Runnable listener) {

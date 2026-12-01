@@ -162,6 +162,14 @@ final class VehicleTelemetrySnapshot {
         this.chargingType = chargingType;
     }
 
+    VehicleTelemetrySnapshot withCoolant(Integer coolant) {
+        return new VehicleTelemetrySnapshot(speedKmh,tirePressFlKpa,tirePressFrKpa,tirePressRlKpa,tirePressRrKpa,
+                tireTempFlC,tireTempFrC,tireTempRlC,tireTempRrC,driveMode,workMode,bearingDegrees,
+                batterySocPercent,batteryPowerKw,engineRpm,generatorPowerKw,motorPowerKw,
+                chargeGunState,chargingType,fuelPercent,batterySohPercent,batteryMinTempC,batteryMaxTempC,
+                motorRpm,coolant,auxiliaryVoltage,climate,energyState);
+    }
+
     VehicleTelemetrySnapshot withBearing(Float bearing) {
         return new VehicleTelemetrySnapshot(
                 speedKmh, tirePressFlKpa, tirePressFrKpa,
@@ -190,6 +198,6 @@ final class VehicleTelemetrySnapshot {
         return new VehicleTelemetrySnapshot(
                 72, 240, 240, 230, 230,
                 31, 32, 29, 30, 3, 3, 308f,
-                68f, 26, 1820, 18, 24, 1, null);
+                68f, 26, 1820, 18, 24, 1, null).withCoolant(82);
     }
 }

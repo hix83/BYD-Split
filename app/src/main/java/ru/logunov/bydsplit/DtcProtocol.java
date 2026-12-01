@@ -6,6 +6,21 @@ import java.util.*;
 final class DtcProtocol {
     static final int[] ADDRESSES={0x712,0x720,0x722,0x726,0x747,0x762,0x782,0x783,
             0x7e0,0x7e1,0x7e2,0x7e3,0x7e4,0x7e5,0x7e6,0x7e7,0x7f1,0x7f2};
+    static final int SONG_L_DM_I = 161;
+    // These Song L blocks returned complete DTC lists on the vehicle.
+    private static final int[] SONG_ERASE_ADDRESSES = {0x711, 0x723, 0x741, 0x766};
+    // BYDMate 4.5.0 targets observed on Leopard 3, candidates for Song scans.
+    static final int[] READ_ADDRESSES = {
+            0x712, 0x720, 0x722, 0x726, 0x747, 0x762, 0x782, 0x783, 0x7e0,
+            0x7e1, 0x7e2, 0x7e3, 0x7e4, 0x7e5, 0x7e6, 0x7e7, 0x7f1, 0x7f2,
+            0x703, 0x711, 0x723, 0x725, 0x733, 0x741, 0x751, 0x754, 0x760, 0x761,
+            0x766, 0x770, 0x771, 0x785, 0x790, 0x793, 0x7a7, 0x7c2, 0x7d4, 0x7d6
+    };
+    static boolean readAddressAllowed(int address) {
+        for (int candidate : READ_ADDRESSES) if (candidate == address) return true;
+        return false;
+    }
+    static long scanBudget(int count) { return count > ADDRESSES.length ? 170_000L : 90_000L; }
     static final String GUARD="r@-1_0&w@-1_0";
     static final class Match {
         final String kind; final byte[] uds;
@@ -16,14 +31,14 @@ final class DtcProtocol {
         Row(String code,String kind,int status){this.code=code;this.kind=kind;this.status=status;}
     }
     static byte[] request(int address,int service,int sub,int parameter) {
-        boolean allowed=false;for(int candidate:ADDRESSES)if(candidate==address)allowed=true;
+        boolean allowed = readAddressAllowed(address);
         if(!allowed||!(service==0x19&&(sub==1&&parameter==255||sub==2&&(parameter==13||parameter==9||parameter==255))
-                ||service==0x22&&sub==0xf1&&(parameter==0x94||parameter==0x97)))throw new IllegalArgumentException("Read request not allowed");
+                ||service==0x22&&sub==0xf1&&(parameter==0x94||parameter==0x95||parameter==0x97)))throw new IllegalArgumentException("Read request not allowed");
         return new byte[]{10,(byte)(address>>8),(byte)address,3,(byte)service,(byte)sub,(byte)parameter};
     }
     /** Read-only snapshot of one full, displayed DTC; no arbitrary service or address. */
     static byte[] snapshotRequest(int address,String code){
-        if(!addressAllowed(address)||code==null||!code.matches("[PCBU][0-3][0-9A-F]{3}-[0-9A-F]{2}"))throw new IllegalArgumentException("Snapshot not allowed");
+        if(!readAddressAllowed(address)||code==null||!code.matches("[PCBU][0-3][0-9A-F]{3}-[0-9A-F]{2}"))throw new IllegalArgumentException("Snapshot not allowed");
         int dtc=("PCBU".indexOf(code.charAt(0))<<22)|(Integer.parseInt(code.substring(1,2))<<20)|(Integer.parseInt(code.substring(2,5),16)<<8)|Integer.parseInt(code.substring(6,8),16);
         return new byte[]{10,(byte)(address>>8),(byte)address,6,0x19,4,(byte)(dtc>>16),(byte)(dtc>>8),(byte)dtc,(byte)255};
     }
@@ -35,11 +50,42 @@ final class DtcProtocol {
         return match;
     }
     /** The sole write verb; never reachable through the read-request builder. */
-    static byte[] clearRequest(int address) {
-        if(!addressAllowed(address))throw new IllegalArgumentException("Clear address not allowed");
+    static byte[] clearRequest(int address, int model) {
+        if(!eraseAddressAllowed(address, model))throw new IllegalArgumentException("Clear address not allowed");
         return new byte[]{10,(byte)(address>>8),(byte)address,4,0x14,(byte)255,(byte)255,(byte)255};
     }
     static boolean addressAllowed(int address){for(int a:ADDRESSES)if(a==address)return true;return false;}
+    static boolean eraseAddressAllowed(int address, int model) {
+        if (addressAllowed(address)) return true;
+        if (model != SONG_L_DM_I) return false;
+        for (int candidate : SONG_ERASE_ADDRESSES) if (candidate == address) return true;
+        return false;
+    }
+    static int maxEraseTargets(int model) {
+        return ADDRESSES.length + (model == SONG_L_DM_I ? SONG_ERASE_ADDRESSES.length : 0);
+    }
+    static int[] parseScanAddresses(String value) {
+        if (value == null || value.isEmpty() || value.length() > READ_ADDRESSES.length * 4 - 1)
+            throw new IllegalArgumentException("Invalid diagnostic addresses");
+        Set<Integer> addresses = new LinkedHashSet<>();
+        for (String part : value.split(",", -1)) {
+            if (!part.matches("[0-9a-fA-F]{3}")) throw new IllegalArgumentException("Invalid diagnostic address");
+            int address = Integer.parseInt(part, 16);
+            if (!readAddressAllowed(address) || !addresses.add(address))
+                throw new IllegalArgumentException("Invalid diagnostic address");
+        }
+        return addresses.stream().mapToInt(Integer::intValue).toArray();
+    }
+    static String scanAddressArgument(int[] addresses) {
+        StringJoiner argument = new StringJoiner(",");
+        for (int address : addresses) argument.add(Integer.toHexString(address));
+        String value = argument.toString();
+        parseScanAddresses(value);
+        return value;
+    }
+    static boolean diagnosticReadPowerAllowed(int power, int cable, float speed) {
+        return power == 2 || (power == 0 || power == 1) && cable >= 2 && cable <= 4 && speed == 0f;
+    }
     static Match match(byte[] raw,int address,int service,int sub) {
         if(raw==null||raw.length<7||u(raw,0)!=10||((u(raw,1)<<8)|u(raw,2))!=address+8)return new Match("other",null);
         if(u(raw,4)>1)return new Match("multiframe",null);

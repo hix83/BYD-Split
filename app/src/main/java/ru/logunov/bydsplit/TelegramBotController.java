@@ -67,7 +67,7 @@ final class TelegramBotController {
     void back(){if(busy)return;pendingToken="";code="";chatName="";stage=store.connected()?"connected":"token";status="";publish();}
     void disconnect(){if(busy)cancel(owner);store.clear();stage="token";pendingToken="";code="";status="Бот отключён";publish();}
     void send(Object requestOwner,JSONObject report){
-        if(report==null){status="Сначала выполните проверку ошибок";publish();return;}
+        if(report==null){status="Сначала выполните проверку";publish();return;}
         final TelegramBotStore.Config config;
         try{config=store.get();}catch(Exception e){status="Не удалось прочитать ключ бота. Подключите бот заново.";publish();return;}
         if(config==null){status="Подключите своего бота в настройках Telegram";publish();return;}

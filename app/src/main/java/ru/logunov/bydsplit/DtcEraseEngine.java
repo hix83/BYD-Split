@@ -14,10 +14,11 @@ final class DtcEraseEngine {
     private final DtcScanner.Device device;private final DtcScanner.Clock clock;
     private final Supplier<String> guard;private final Supplier<Integer> gear;private final BooleanSupplier ready;
     private final DoubleSupplier speed;private final boolean legacy;
+    private final int model;
     private final List<byte[]> ours=new ArrayList<>();private long start;private Result currentClear;
     DtcEraseEngine(DtcScanner.Device device,DtcScanner.Clock clock,Supplier<String> guard,Supplier<Integer> gear,
-                   BooleanSupplier ready,DoubleSupplier speed,boolean legacy){
-        this.device=device;this.clock=clock;this.guard=guard;this.gear=gear;this.ready=ready;this.speed=speed;this.legacy=legacy;
+                   BooleanSupplier ready,DoubleSupplier speed,boolean legacy,int model){
+        this.device=device;this.clock=clock;this.guard=guard;this.gear=gear;this.ready=ready;this.speed=speed;this.legacy=legacy;this.model=model;
     }
     private void gate(){
         if(Thread.currentThread().isInterrupted())throw new IllegalStateException("cancelled");
@@ -33,8 +34,8 @@ final class DtcEraseEngine {
         Run run=new Run();start=clock.now();ours.clear();
         try{
             Set<Integer> unique=new HashSet<>();
-            if(addresses==null||addresses.length==0||addresses.length>DtcProtocol.ADDRESSES.length)throw new IllegalStateException("invalid_targets");
-            for(int address:addresses){if(!DtcProtocol.addressAllowed(address)||!unique.add(address))throw new IllegalStateException("invalid_targets");run.results.add(new Result(address));}
+            if(addresses==null||addresses.length==0||addresses.length>DtcProtocol.maxEraseTargets(model))throw new IllegalStateException("invalid_targets");
+            for(int address:addresses){if(!DtcProtocol.eraseAddressAllowed(address,model)||!unique.add(address))throw new IllegalStateException("invalid_targets");run.results.add(new Result(address));}
             gate();device.register();if(device.poll(2000)!=null)throw new IllegalStateException("passive_traffic");
             for(int i=0;i<run.results.size();i++){
                 Result result=run.results.get(i);if(i>0)clock.sleep(1000);
@@ -67,7 +68,7 @@ final class DtcEraseEngine {
     }
     private DtcProtocol.Match exchange(int address,int service,int sub,int parameter,boolean clear)throws Exception{
         gate();quiet();gate();
-        byte[] request=clear?DtcProtocol.clearRequest(address):DtcProtocol.request(address,service,sub,parameter);
+        byte[] request=clear?DtcProtocol.clearRequest(address,model):DtcProtocol.request(address,service,sub,parameter);
         if(clear){currentClear.confirm="unconfirmed";currentClear.reason="no_answer";}
         if(device.send(request)!=0)throw new IllegalStateException("transport_rejected");
         long deadline=Math.min(start+BUDGET,clock.now()+(clear?6000:2500));

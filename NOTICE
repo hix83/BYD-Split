@@ -54,3 +54,9 @@ https://github.com/square/okio).
 Kotlin: Copyright JetBrains s.r.o. and Kotlin Programming Language contributors
 (https://github.com/JetBrains/kotlin).
 License copy: app/src/main/assets/Telegram-NETWORK-LICENSE.txt (included in APK).
+
+Extended read-only ECU address candidates and the F195 firmware response format
+are adapted from BYDMate v4.5.0, commit 4c1974f1acc64606a5946a3af9d69deee8f4303a.
+Required Notice: Copyright AndyShaman (https://github.com/AndyShaman/BYDMate)
+The adaptation is under PolyForm Noncommercial License 1.0.0. See
+app/src/main/assets/BYDMate-DTC-LICENSE.txt for the complete license.

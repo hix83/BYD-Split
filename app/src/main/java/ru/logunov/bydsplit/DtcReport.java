@@ -27,12 +27,27 @@ final class DtcReport {
     static boolean hasRows(JSONObject b){try{return !DtcProtocol.rows(DtcProtocol.unhex(b.optString("list"))).isEmpty();}catch(Exception e){return false;}}
     static int[] eligible(JSONObject report,long now){
         if(report==null)return new int[0];long age=now-report.optLong("at");if(age<0||age>600000)return new int[0];
+        int model = report.optInt("model");
         List<Integer> addresses=new ArrayList<>();JSONArray blocks=report.optJSONArray("results");JSONObject locked=report.optJSONObject("eraseLocked");
         if(blocks!=null)for(int i=0;i<blocks.length();i++){JSONObject b=blocks.optJSONObject(i);if(b==null)continue;int a=b.optInt("address");
-            if(DtcProtocol.addressAllowed(a)&&hasRows(b)&&(locked==null||!locked.optBoolean(Integer.toString(a)))&&!addresses.contains(a))addresses.add(a);}
+            if (DtcProtocol.eraseAddressAllowed(a, model) && hasRows(b)
+                    && (DtcProtocol.addressAllowed(a) || fullyRead(b))
+                    && (locked == null || !locked.optBoolean(Integer.toString(a))) && !addresses.contains(a)) addresses.add(a);
+        }
         Collections.sort(addresses);int[] result=new int[addresses.size()];for(int i=0;i<result.length;i++)result[i]=addresses.get(i);return result;
     }
+    private static boolean fullyRead(JSONObject block) {
+        if (!"ok".equals(block.optString("outcome"))) return false;
+        try {
+            byte[] codes = DtcProtocol.unhex(block.optString("list"));
+            return codes.length > 3 && (codes.length - 3) % 4 == 0
+                    && DtcProtocol.count(DtcProtocol.unhex(block.optString("count"))) == (codes.length - 3) / 4;
+        } catch (IllegalArgumentException error) {
+            return false;
+        }
+    }
     static String text(JSONObject report){
+        if (report != null && report.optBoolean("firmware")) return DtcFirmwareReport.text(report);
         if(report==null)return "Отчёта пока нет.";
         StringBuilder out=new StringBuilder("BYD Split · диагностика Song\n");
         if(report.optBoolean("demo"))out.append("ДЕМОНСТРАЦИОННЫЕ ДАННЫЕ\n");

@@ -8,7 +8,8 @@ final class DtcScanner {
     interface Device { void register() throws Exception; int send(byte[] payload)throws Exception; byte[] poll(long ms)throws Exception; void drain(); void close(); }
     interface Clock { long now(); void sleep(long ms)throws Exception; }
     static final class Result {
-        final int address; String outcome="skipped",nameOutcome="not_requested";byte[] count,list,identity,name;
+        final int address; String outcome="skipped",nameOutcome="not_requested";byte[] count,list,identity,name,software;
+        boolean identified;
         final List<Snapshot> snapshots=new ArrayList<>();
         Result(int address){this.address=address;}
     }
@@ -21,7 +22,7 @@ final class DtcScanner {
     }
     private final Device device; private final Clock clock; private final Supplier<String> guard;
     private final Supplier<Integer> gear;private final BooleanSupplier ready;
-    private long start,extraDeadline=Long.MAX_VALUE;private int frames;
+    private long start, budget, extraDeadline=Long.MAX_VALUE;private int frames;
     private final boolean legacy;
     DtcScanner(Device device,Clock clock,Supplier<String> guard,Supplier<Integer> gear,BooleanSupplier ready){this(device,clock,guard,gear,ready,false);}
     DtcScanner(Device device,Clock clock,Supplier<String> guard,Supplier<Integer> gear,BooleanSupplier ready,boolean legacy){this.device=device;this.clock=clock;this.guard=guard;this.gear=gear;this.ready=ready;this.legacy=legacy;}
@@ -33,15 +34,29 @@ final class DtcScanner {
         if(!Integer.valueOf(1).equals(gear.get()))throw new IllegalStateException("not_park");
         if(!ready.getAsBoolean())throw new IllegalStateException("not_ready");
         if(Thread.currentThread().isInterrupted())throw new IllegalStateException("cancelled");
-        if(clock.now()-start<0||clock.now()-start>=90000)throw new IllegalStateException("budget");
+        if(clock.now()-start<0||clock.now()-start>=budget)throw new IllegalStateException("budget");
     }
     Scan run(Consumer<Result> progress) {
-        Scan scan=new Scan();start=clock.now();frames=0;extraDeadline=Long.MAX_VALUE;Result current=null;
+        return run(DtcProtocol.ADDRESSES, progress);
+    }
+    Scan run(int[] addresses, Consumer<Result> progress) {
+        return run(addresses, false, progress);
+    }
+
+    Scan run(int[] addresses, boolean firmware, Consumer<Result> progress) {
+        int[] targets = DtcProtocol.parseScanAddresses(DtcProtocol.scanAddressArgument(addresses));
+        Scan scan=new Scan();start=clock.now();budget=DtcProtocol.scanBudget(targets.length);frames=0;extraDeadline=Long.MAX_VALUE;Result current=null;
         try {
             gate();device.register();
             if(device.poll(2000)!=null)throw new IllegalStateException("passive_traffic");
-            for(int address:DtcProtocol.ADDRESSES){
+            for(int address:targets){
                 current=new Result(address);scan.results.add(current);
+                if (firmware) {
+                    readFirmware(current);
+                    progress.accept(current);
+                    current = null;
+                    continue;
+                }
                 DtcProtocol.Match count=exchange(address,0x19,1,255);
                 current.outcome=count.kind;current.count=count.uds;
                 if("ok".equals(count.kind)&&DtcProtocol.count(count.uds)>0){
@@ -57,17 +72,28 @@ final class DtcScanner {
                 progress.accept(current);current=null;
             }
             if(frames==0){scan.state="UNAVAILABLE";scan.reason="no_frames";}
-            else readExtras(scan);
+            else if (!firmware) readExtras(scan);
         }catch(Exception error){scan.state="ABORTED";scan.reason=error instanceof IllegalStateException?error.getMessage():error.getClass().getSimpleName();}
         finally {device.close();}
         // Every unchecked block remains explicitly untested, including a scan stopped mid-address.
         Set<Integer> seen=new HashSet<>();for(Result result:scan.results)seen.add(result.address);
-        for(int address:DtcProtocol.ADDRESSES)if(!seen.contains(address))scan.results.add(new Result(address));
+        for(int address:targets)if(!seen.contains(address))scan.results.add(new Result(address));
         return scan;
     }
+    private void readFirmware(Result result) throws Exception {
+        DtcProtocol.Match identity = exchange(result.address, 0x22, 0xf1, 0x94);
+        result.outcome = identity.kind;
+        result.identified = "ok".equals(identity.kind) || "nrc".equals(identity.kind);
+        if ("ok".equals(identity.kind)) result.identity = identity.uds;
+        if (!result.identified) return;
+        DtcProtocol.Match software = exchange(result.address, 0x22, 0xf1, 0x95);
+        result.outcome = software.kind;
+        if ("ok".equals(software.kind)) result.software = software.uds;
+    }
+
     /** Optional read-only names/snapshots: a failure must not discard a completed code scan. */
     private void readExtras(Scan scan){
-        extraDeadline=Math.min(start+90000,clock.now()+35000);
+        extraDeadline=Math.min(start+budget,clock.now()+35000);
         try{
             for(Result r:scan.results)if(!DtcProtocol.rows(r.list).isEmpty()){
                 extraGate();DtcProtocol.Match name=exchange(r.address,0x22,0xf1,0x97);
@@ -97,7 +123,7 @@ final class DtcScanner {
     private DtcProtocol.Match exchangePayload(int address,int service,int sub,byte[] request,String snapshot)throws Exception {
         gate();if(extraDeadline!=Long.MAX_VALUE)extraGate();
         if(device.send(request)!=0)throw new IllegalStateException("transport_rejected");
-        long deadline=Math.min(extraDeadline,Math.min(start+90000,clock.now()+2500));
+        long deadline=Math.min(extraDeadline,Math.min(start+budget,clock.now()+2500));
         while(clock.now()<deadline){
             byte[] raw=device.poll(deadline-clock.now());
             if(raw==null)break;

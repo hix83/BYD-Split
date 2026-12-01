@@ -18,6 +18,8 @@ final class DtcScanController {
     private DtcDescriptions descriptions;private boolean refreshingDescriptions;
     private HelperSession owner;
     private int generation;
+    private boolean inventoryScan, firmwareScan;
+    private JSONObject firmwareReport, demoFirmware;
     boolean running;private boolean preparing;boolean erasing;int done,total=18;String message="";JSONObject report;private JSONObject demoReport;
     JSONObject displayedReport(){return AppPreferences.isDemoModeEnabled(context)?demoReport:report;}
     private final Runnable timeout=()->fail(generation,"Операция остановлена по времени. Последний отчёт сохранён.");
@@ -25,39 +27,148 @@ final class DtcScanController {
     void addListener(Runnable listener){listeners.add(listener);listener.run();refreshSavedDescriptions();}
     void removeListener(Runnable listener){listeners.remove(listener);if(listeners.isEmpty())cancel();}
     private void publish(){for(Runnable r:new ArrayList<>(listeners))r.run();}
-    void start(){
-        if(running)return;
-        if(AppPreferences.isDemoModeEnabled(context)){demoReport=demo();message="Пример отчёта · демонстрационные данные";publish();return;}
-        if(sleep.mode()!=VehicleSleepState.Mode.RUNNING){message="Включите машину и установите селектор в P. Нужны свежие показания.";publish();return;}
-        erasing=false;total=18;running=true;done=0;message="Проверка режима P и доступа к диагностике…";
+    void start() { start(false, false); }
+    void scanAllAddresses() { start(true, false); }
+    void scanFirmware() { start(true, true); }
+
+    JSONObject displayedFirmware() {
+        if (AppPreferences.isDemoModeEnabled(context)) return demoFirmware;
+        if (firmwareReport != null) return firmwareReport;
+        String stored = preferences().getString("firmware_last", "");
+        if (!stored.isEmpty()) try { firmwareReport = new JSONObject(stored); }
+        catch (JSONException ignored) { }
+        return firmwareReport;
+    }
+
+    private SharedPreferences preferences() {
+        return context.getSharedPreferences("dtc", Context.MODE_PRIVATE);
+    }
+
+    private int[] knownAddresses() {
+        try {
+            return DtcProtocol.parseScanAddresses(preferences().getString("confirmed_addresses", ""));
+        } catch (IllegalArgumentException error) {
+            return new int[0];
+        }
+    }
+
+    int confirmedAddressCount() { return knownAddresses().length; }
+
+    private void rememberRespondingAddresses(JSONObject current, JSONObject previous) {
+        Set<Integer> confirmed = new TreeSet<>();
+        for (int address : knownAddresses()) confirmed.add(address);
+        for (JSONObject scan : new JSONObject[]{previous, current}) {
+            if (scan == null || scan.optBoolean("demo") || scan.optInt("model") != current.optInt("model")) continue;
+            JSONArray blocks = scan.optJSONArray("results");
+            if (blocks == null) continue;
+            for (int i = 0; i < blocks.length(); i++) {
+                JSONObject block = blocks.optJSONObject(i);
+                if (block == null) continue;
+                int address = block.optInt("address");
+                if (!DtcProtocol.readAddressAllowed(address)) continue;
+                if (scan.optBoolean("firmware") && block.optBoolean("identified")
+                        || DtcProtocol.count(DtcProtocol.unhex(block.optString("count"))) >= 0
+                        || "nrc".equals(block.optString("outcome")))
+                    confirmed.add(address);
+            }
+        }
+        if (!confirmed.isEmpty())
+            preferences().edit().putString("confirmed_addresses",
+                    DtcProtocol.scanAddressArgument(confirmed.stream().mapToInt(Integer::intValue).toArray())).apply();
+    }
+
+    private void start(boolean fullScan, boolean firmware){
+        if (running) return;
+        if (AppPreferences.isDemoModeEnabled(context)) {
+            if (firmware) demoFirmware = firmwareExample();
+            else demoReport = demo();
+            message = "Пример отчёта · демонстрационные данные";
+            publish();
+            return;
+        }
+        if (!sleep.diagnosticReadAllowed()) {
+            message = "Для чтения ошибок включите машину или подключите зарядку. Селектор должен быть в P.";
+            publish();
+            return;
+        }
+        int[] known = knownAddresses();
+        int[] targets = fullScan || known.length == 0 ? DtcProtocol.READ_ADDRESSES.clone() : known;
+        inventoryScan = fullScan;
+        firmwareScan = firmware;
+        erasing = false;
+        total = targets.length;
+        running = true;
+        done = 0;
+        message = "Проверка режима P и доступа к диагностике…";
         final int token=++generation;
         try {
             owner=HelperSession.observe(line->main.post(()->accept(token,line)),()->main.post(()->{if(!preparing)fail(token,"Связь со сканером потеряна. Последний отчёт сохранён.");}));
             String arguments=owner.arguments();
-            sleep.addListener(this,()->{if(running&&!sleep.automationAllowed())cancel();});
-            main.postDelayed(timeout,100000);publish();
-            worker.execute(()->{try{LocalAdbManager.forDiagnostics(context).startDtcScan(arguments);}catch(Exception error){main.post(()->fail(token,"Сканер недоступен: проверьте локальное подключение ADB."));}});
+            sleep.addListener(this,()->{if(running&&!sleep.diagnosticReadAllowed())cancel();});
+            main.postDelayed(timeout,DtcProtocol.scanBudget(targets.length) + 10_000);publish();
+            worker.execute(()->{try{LocalAdbManager.forDiagnostics(context).startDtcScan(targets, firmware, arguments);}catch(Exception error){main.post(()->fail(token,"Сканер недоступен: проверьте локальное подключение ADB."));}});
         }catch(Exception error){fail(token,"Не удалось запустить сканер.");}
     }
     private void accept(int token,String line){
         if(token!=generation||!running||line.length()>65536)return;
         try {
             JSONObject value=new JSONObject(line);
-            if("progress".equals(value.optString("kind"))){done=value.optInt("done");total=value.optInt("total",18);message=erasing?("reread".equals(value.optString("phase"))?"Повторное чтение":"Стирание")+" · "+done+" из "+total:"details".equals(value.optString("phase"))?"Коды прочитаны · читаю имена блоков и стоп-кадры…":"Проверено блоков: "+done+" из 18";publish();return;}
+            if("progress".equals(value.optString("kind"))){done=value.optInt("done");total=value.optInt("total",total);message=erasing?("reread".equals(value.optString("phase"))?"Повторное чтение":"Стирание")+" · "+done+" из "+total:firmwareScan?"Проверено версий: "+done+" из "+total:"details".equals(value.optString("phase"))?"Коды прочитаны · читаю имена блоков и стоп-кадры…":"Проверено блоков: "+done+" из "+total;publish();return;}
             if(!"finished".equals(value.optString("kind")))return;
             main.removeCallbacks(timeout);
             if(erasing){finishErase(token,value);return;}
             if(!"DONE".equals(value.optString("state"))){fail(token,reason(value.optString("reason")));return;}
+            if (firmwareScan) {
+                finishFirmware(value);
+                return;
+            }
             // The helper has finished and can exit while the offline descriptions load.
             preparing=true;if(owner!=null)owner.close();owner=null;
             message="Подготовка отчёта…";publish();
             worker.execute(()->{
                 try{describe(value);}catch(Exception ignored){}
-                main.post(()->{if(token!=generation)return;running=false;preparing=false;sleep.removeListener(this);report=value;done=18;message="Проверка завершена";
-                    context.getSharedPreferences("dtc",0).edit().putString("last",value.toString()).apply();publish();autoSend();});
+                main.post(()->{if(token!=generation)return;running=false;preparing=false;sleep.removeListener(this);rememberRespondingAddresses(value,report);report=value;done=total;message="Проверка завершена";
+                    context.getSharedPreferences("dtc",0).edit().putString("last",value.toString()).apply();publish();if(!inventoryScan)autoSend();});
             });
         }catch(Exception error){fail(token,"Не удалось прочитать ответ сканера. Последний отчёт сохранён.");}
     }
+    private void finishFirmware(JSONObject value) throws JSONException {
+        preparing = true;
+        if (owner != null) owner.close();
+        owner = null;
+        String key = "firmware_baseline_" + value.optInt("model");
+        JSONObject baseline;
+        try { baseline = new JSONObject(preferences().getString(key, "{}")); }
+        catch (JSONException error) { baseline = new JSONObject(); }
+        DtcFirmwareReport.compareAndRemember(value, baseline);
+        rememberRespondingAddresses(value, report);
+        if (report != null && report.optInt("model") == value.optInt("model")) {
+            DtcFirmwareReport.useReportedNames(value, report);
+        }
+        preferences().edit().putString(key, baseline.toString())
+                .putString("firmware_last", value.toString()).apply();
+        firmwareReport = value;
+        running = false;
+        preparing = false;
+        done = total;
+        sleep.removeListener(this);
+        message = "Проверка прошивок завершена";
+        publish();
+    }
+
+    private static JSONObject firmwareExample() {
+        try {
+            return new JSONObject().put("demo", true).put("firmware", true)
+                    .put("at", System.currentTimeMillis()).put("results", new JSONArray()
+                            .put(new JSONObject().put("address", 0x782).put("identified", true)
+                                    .put("name", "62F197495042").put("software", "62F1959C4C1A090A01")
+                                    .put("comparison", "changed").put("previousSoftware", "62F1959C4B1A060101"))
+                            .put(new JSONObject().put("address", 0x7e0).put("identified", true)
+                                    .put("software", "62F195312E30352E3031").put("comparison", "first"))
+                            .put(new JSONObject().put("address", 0x703).put("outcome", "gw_timeout")));
+        } catch (JSONException impossible) { throw new IllegalStateException(impossible); }
+    }
+
     private void describe(JSONObject scan)throws Exception {
         JSONArray results=scan.optJSONArray("results");if(results==null)return;
         boolean needed=false;for(int i=0;i<results.length();i++)if(!DtcProtocol.rows(DtcProtocol.unhex(results.getJSONObject(i).optString("list"))).isEmpty())needed=true;
@@ -109,9 +220,9 @@ final class DtcScanController {
             erasing=true;running=true;preparing=false;done=0;total=targets.length*2;int token=++generation;
             message="Проверка P, нулевой скорости и свободной диагностики…";
             owner=HelperSession.observe(line->main.post(()->accept(token,line)),()->main.post(()->{if(!preparing)fail(token,"Стирание прервано. Результат неизвестен; исходный отчёт сохранён.");}));
-            String args=owner.arguments();int[] selected=targets.clone();
+            String args=owner.arguments();int[] selected=targets.clone();int model=current.optInt("model");
             sleep.addListener(this,()->{if(running&&!sleep.automationAllowed())cancel();});main.postDelayed(timeout,130000);publish();
-            worker.execute(()->{try{LocalAdbManager.forDiagnostics(context).startDtcErase(selected,args);}catch(Exception e){main.post(()->fail(token,"Не удалось запустить стирание. Исходный отчёт сохранён."));}});
+            worker.execute(()->{try{LocalAdbManager.forDiagnostics(context).startDtcErase(selected,model,args);}catch(Exception e){main.post(()->fail(token,"Не удалось запустить стирание. Исходный отчёт сохранён."));}});
         }catch(Exception e){if(running)cancel();message="Не удалось подготовить стирание. Выполните новую проверку.";publish();}
     }
     private void persist(){if(!AppPreferences.isDemoModeEnabled(context)&&report!=null)context.getSharedPreferences("dtc",0).edit().putString("last",report.toString()).apply();}
@@ -152,7 +263,7 @@ final class DtcScanController {
     }
     private void fail(int token,String reason){if(token!=generation||!running)return;cancel();message=reason;publish();}
     private static String reason(String reason){
-        switch(reason){case "guard_absent":return "На этой прошивке отсутствует статус штатного менеджера диагностики. Нужна адаптация сканера; запросы к блокам не отправлены.";case "speed_unknown_or_moving":return "Стирание остановлено: скорость должна достоверно равняться 0.";case "invalid_targets":return "Недопустимый список блоков.";case "not_park":return "Сканирование доступно только в P.";case "not_ready":return "Машина выключена: проверка остановлена.";case "diag_busy":case "passive_traffic":case "foreign_traffic":return "Диагностика занята другой программой. Повторите позже.";case "budget":return "Достигнут предел времени проверки. Последний отчёт сохранён.";case "no_frames":return "Блоки не ответили. Это не означает отсутствие ошибок.";default:return "Диагностика недоступна или прервана на этой прошивке. Последний отчёт сохранён.";}
+        switch(reason){case "guard_absent":return "На этой прошивке отсутствует статус штатного менеджера диагностики. Нужна адаптация сканера; запросы к блокам не отправлены.";case "speed_unknown_or_moving":return "Стирание остановлено: скорость должна достоверно равняться 0.";case "invalid_targets":return "Недопустимый список блоков.";case "not_park":return "Сканирование доступно только в P.";case "not_ready":return "Проверка остановлена. Нужен READY или зарядка при подтверждённой нулевой скорости.";case "diag_busy":case "passive_traffic":case "foreign_traffic":return "Диагностика занята другой программой. Повторите позже.";case "budget":return "Достигнут предел времени проверки. Последний отчёт сохранён.";case "no_frames":return "Блоки не ответили. Это не означает отсутствие ошибок.";default:return "Диагностика недоступна или прервана на этой прошивке. Последний отчёт сохранён.";}
     }
     private static JSONObject demo(){try{return new JSONObject().put("demo",true).put("at",System.currentTimeMillis()).put("model",0).put("results",new JSONArray()
             .put(new JSONObject().put("address",0x782).put("outcome","ok").put("count","5901FF010001").put("list","5902FFD1668709").put("identity","62F19432330000000B"))

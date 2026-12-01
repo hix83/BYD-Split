@@ -38,6 +38,11 @@ final class VehicleTelemetryController implements LocationListener {
     private volatile boolean demoActive;
     private final VehicleSleepController sleep;
     private volatile boolean requested;
+    private final CoolantController coolant;
+    private final Runnable coolantChanged=()->{
+        if(requested&&!demoActive){latest=latest.withCoolant(coolantValue());publish(latest);}
+    };
+    private Integer coolantValue(){return coolant.current();}
 
     VehicleTelemetryController(
             Context context, Consumer<VehicleTelemetrySnapshot> listener) {
@@ -47,11 +52,13 @@ final class VehicleTelemetryController implements LocationListener {
         locationManager = (LocationManager) context.getSystemService(
                 Context.LOCATION_SERVICE);
         sleep=VehicleSleepController.get(context);
+        coolant=CoolantController.get(context);
     }
 
     synchronized void start(boolean demo) {
         demoActive = demo;
         requested=true;
+        if(!demo)coolant.acquire(this,coolantChanged);else coolant.release(this);
         sleep.addListener(this,this::syncVehicleState);
     }
 
@@ -77,6 +84,7 @@ final class VehicleTelemetryController implements LocationListener {
 
     synchronized void stop() {
         requested=false;
+        coolant.release(this);
         sleep.removeListener(this);
         stopWork();
     }

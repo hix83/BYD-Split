@@ -27,6 +27,13 @@ public final class DtcTelegramInstrumentation extends Instrumentation {
         long now=System.currentTimeMillis();JSONObject r=report(now);String text=DtcReport.text(r);
         check(text.contains("U1166-87")&&text.contains("Communication fault description")&&text.contains("no_answer"),"complete code/description/unread report");
         check(DtcReport.eligible(r,now).length==1,"fresh targets");check(DtcReport.eligible(r,now+600001).length==0,"expired report");check(DtcReport.eligible(r,now-1).length==0,"clock rollback");
+        JSONObject song = new JSONObject().put("at", now).put("model", DtcProtocol.SONG_L_DM_I);
+        JSONObject network = new JSONObject().put("address", 0x741).put("outcome", "ok")
+                .put("count", "5901FF000001").put("list", "59020D9AB70009");
+        song.put("results", new JSONArray().put(network));
+        check(Arrays.equals(DtcReport.eligible(song, now), new int[]{0x741}), "complete Song L report not erasable");
+        network.put("count", "5901FF000002");
+        check(DtcReport.eligible(song, now).length == 0, "partial Song L report was erasable");
         r.put("eraseLocked",new JSONObject().put(Integer.toString(0x782),true));check(DtcReport.eligible(r,now).length==0,"unknown clear locks repeat");
         r.getJSONArray("results").getJSONObject(0).put("staleAfterErase",true);check(DtcReport.text(r).contains("Данные до стирания"),"preclear data labelled");
     }

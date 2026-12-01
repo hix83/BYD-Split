@@ -19,6 +19,8 @@ final class LocalAdbManager {
     private static LocalAdbManager batteryWatchInstance;
     private static LocalAdbManager powerObserverInstance;
     private static LocalAdbManager diagnosticsInstance;
+    private static LocalAdbManager coolantInstance;
+    static synchronized LocalAdbManager forCoolant(Context context){if(coolantInstance==null)coolantInstance=new LocalAdbManager(context.getApplicationContext());return coolantInstance;}
     static synchronized LocalAdbManager forDiagnostics(Context context){if(diagnosticsInstance==null)diagnosticsInstance=new LocalAdbManager(context.getApplicationContext());return diagnosticsInstance;}
     static synchronized LocalAdbManager forPowerObserver(Context context) {
         if(powerObserverInstance==null)powerObserverInstance=new LocalAdbManager(context.getApplicationContext());
@@ -76,18 +78,29 @@ final class LocalAdbManager {
                     "byd-split-power.log",arguments.trim()));
         } finally { client.close(); }
     }
-    synchronized void startDtcScan(String arguments)throws Exception {
+    synchronized void startDtcScan(int[] addresses, boolean firmware, String arguments)throws Exception {
         String apk=context.getApplicationInfo().sourceDir;
         if(apk==null||!SAFE_APK_PATH.matcher(apk).matches()||!arguments.matches(" --owner [0-9]+ [a-f0-9]{32}"))throw new IllegalArgumentException();
-        try{client.shellV2(daemonCommand(apk,"ru.logunov.bydsplit.DtcBridge","byd-split-dtc.log",arguments.trim()));}
+        CoolantController.awaitDiagnosticQuiet();
+        try{client.shellV2(daemonCommand(apk,"ru.logunov.bydsplit.DtcBridge","byd-split-dtc.log", (firmware ? "--firmware " : "--read ") + DtcProtocol.scanAddressArgument(addresses) + arguments));}
         finally{client.close();}
     }
-    synchronized void startDtcErase(int[] addresses,String arguments)throws Exception {
+    synchronized void startDtcErase(int[] addresses,int model,String arguments)throws Exception {
         String apk=context.getApplicationInfo().sourceDir;
-        if(apk==null||!SAFE_APK_PATH.matcher(apk).matches()||!arguments.matches(" --owner [0-9]+ [a-f0-9]{32}")||addresses.length==0||addresses.length>18)throw new IllegalArgumentException();
+        if(apk==null||!SAFE_APK_PATH.matcher(apk).matches()||!arguments.matches(" --owner [0-9]+ [a-f0-9]{32}")
+                ||addresses.length==0||addresses.length>DtcProtocol.maxEraseTargets(model))throw new IllegalArgumentException();
         java.util.Set<Integer> unique=new java.util.HashSet<>();StringBuilder targets=new StringBuilder();
-        for(int address:addresses){if(!DtcProtocol.addressAllowed(address)||!unique.add(address))throw new IllegalArgumentException();if(targets.length()>0)targets.append(',');targets.append(Integer.toHexString(address));}
+        for(int address:addresses){if(!DtcProtocol.eraseAddressAllowed(address,model)||!unique.add(address))throw new IllegalArgumentException();if(targets.length()>0)targets.append(',');targets.append(Integer.toHexString(address));}
+        CoolantController.awaitDiagnosticQuiet();
         try{client.shellV2(daemonCommand(apk,"ru.logunov.bydsplit.DtcBridge","byd-split-dtc.log","--erase "+targets+arguments));}
+        finally{client.close();}
+    }
+
+    synchronized void startCoolantReader(String arguments)throws Exception {
+        String apk=context.getApplicationInfo().sourceDir;
+        if(apk==null||!SAFE_APK_PATH.matcher(apk).matches()
+                ||!arguments.matches(" --owner [0-9]+ [a-f0-9]{32}"))throw new IllegalArgumentException();
+        try{client.shellV2(daemonCommand(apk,"ru.logunov.bydsplit.CoolantBridge","byd-split-coolant.log",arguments.trim()));}
         finally{client.close();}
     }
 
@@ -105,7 +118,7 @@ final class LocalAdbManager {
     static void closeIdleConnections(Context context) {
         VehicleSleepController sleep=VehicleSleepController.get(context);
         LocalAdbManager[] readers;
-        synchronized(LocalAdbManager.class){readers=new LocalAdbManager[]{instance,statisticsInstance,batteryWatchInstance,callInstance,powerObserverInstance};}
+        synchronized(LocalAdbManager.class){readers=new LocalAdbManager[]{instance,statisticsInstance,batteryWatchInstance,callInstance,powerObserverInstance,coolantInstance};}
         for(LocalAdbManager reader:readers)if(reader!=null&&sleep.mode()==VehicleSleepState.Mode.SLEEP)reader.closeConnection();
     }
     private synchronized void closeConnection(){client.close();}
@@ -587,7 +600,7 @@ final class LocalAdbManager {
                     decodeEnum(raw[13]), decodeEnum(raw[14]),
                     decodeIntPercent(raw[15]), decodeIntPercent(raw[16]),
                     decodeBatteryTemperature(raw[17]), decodeBatteryTemperature(raw[18]),
-                    decodeRpm(raw[20]), decodeCoolantTemperature(raw[21]), decodeAuxiliaryVoltage(raw[22]),
+                    decodeRpm(raw[20]), CoolantController.get(context).current(), decodeAuxiliaryVoltage(raw[22]),
                     ClimateIconState.decode(raw[23], raw[24], raw[25]), decodeEnergyState(raw[26]));
         } catch (Exception error) {
             client.close();
