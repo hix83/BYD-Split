@@ -96,6 +96,31 @@ final class LocalAdbManager {
         finally{client.close();}
     }
 
+    synchronized void startTpmsRead(String arguments)throws Exception {
+        String apk=context.getApplicationInfo().sourceDir;
+        if(apk==null||!SAFE_APK_PATH.matcher(apk).matches()||!arguments.matches(" --owner [0-9]+ [a-f0-9]{32}"))throw new IllegalArgumentException();
+        CoolantController.awaitDiagnosticQuiet();
+        try{client.shellV2(daemonCommand(apk,"ru.logunov.bydsplit.DtcBridge","byd-split-dtc.log","--tpms"+arguments));}finally{client.close();}
+    }
+    synchronized void startWiper(String operation,String arguments)throws Exception {
+        String apk=context.getApplicationInfo().sourceDir;
+        if(apk==null||!SAFE_APK_PATH.matcher(apk).matches()||!operation.matches("read|raise|park")||!arguments.matches(" --owner [0-9]+ [a-f0-9]{32}"))throw new IllegalArgumentException();
+        try{client.shellV2(daemonCommand(apk,"ru.logunov.bydsplit.WiperBridge","byd-split-wiper.log",operation+arguments));}finally{client.close();}
+    }
+
+    synchronized void startSongBody(SongBodyControl.Target target, boolean open, String owner) throws Exception {
+        String apk = context.getApplicationInfo().sourceDir;
+        if (apk == null || !SAFE_APK_PATH.matcher(apk).matches() || !owner.matches(" --owner [0-9]+ [a-f0-9]{32}")) {
+            throw new IllegalArgumentException("Body control helper");
+        }
+        String operation = target.name() + (open ? " open" : " close");
+        try {
+            client.shellV2(daemonCommand(apk, "ru.logunov.bydsplit.SongBodyBridge", "byd-split-body.log", operation + owner));
+        } finally {
+            client.close();
+        }
+    }
+
     synchronized void startCoolantReader(String arguments)throws Exception {
         String apk=context.getApplicationInfo().sourceDir;
         if(apk==null||!SAFE_APK_PATH.matcher(apk).matches()

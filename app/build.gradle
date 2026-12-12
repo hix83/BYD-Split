@@ -19,6 +19,12 @@ def vendorStubJar = tasks.register('vendorStubJar', Jar) {
 dependencies {
     compileOnly files(vendorStubJar)
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation files('libs/sherpa-onnx-static-link-onnxruntime-1.13.3.aar')
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.1.20'
+    implementation 'org.apache.commons:commons-compress:1.27.1'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
 }
 
 // Song and Seagull use separate private directories. No credentials belong in Git.
@@ -65,8 +71,8 @@ android {
         applicationId 'ru.logunov.bydsplit'
         minSdk 27
         targetSdk 35
-        versionCode 48
-        versionName '0.9.11'
+        versionCode 57
+        versionName '0.9.12'
         testInstrumentationRunner providers.gradleProperty('testRunner').getOrElse('ru.logunov.bydsplit.StatisticsInstrumentation')
     }
 
@@ -85,6 +91,7 @@ android {
     buildTypes {
         release {
             if (songStore != null) signingConfig signingConfigs.sharedSong
+            ndk { abiFilters 'arm64-v8a' }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }

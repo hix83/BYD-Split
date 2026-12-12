@@ -15,6 +15,12 @@ final class StatisticsSettingsView extends ScrollView {
         });StatisticsUi.add(root,enabled);
         StatisticsUi.add(root,StatisticsUi.text(activity,"Поездка начинается при движении и завершается после 5 минут остановки. Запись работает в фоне с уведомлением. В режиме эмулятора реальные поездки не записываются.",14));
         StatisticsUi.add(root,StatisticsUi.text(activity,"Цены для новых записей · ₽",18));
+        Switch tracks=new Switch(activity);tracks.setText("Сохранять маршрут поездки · 30 дней");tracks.setTextColor(activity.getColor(R.color.text_primary));
+        tracks.setChecked(AppPreferences.get(activity).getBoolean(StatisticsService.TRACK_ENABLED,true));
+        tracks.setOnCheckedChangeListener((v,on)->{AppPreferences.get(activity).edit().putBoolean(StatisticsService.TRACK_ENABLED,on).apply();StatisticsService.enableLocation(activity);});StatisticsUi.add(root,tracks);
+        StatisticsUi.add(root,StatisticsUi.text(activity,"Точки маршрута и показания сохраняются только на устройстве во время поездки. Карта OpenStreetMap загружает видимые участки через интернет. При потере GPS линия прерывается. Старые поездки без координат остаются со статистикой.",14));
+        StatisticsUi.add(root,StatisticsUi.button(activity,"Разрешить точную геопозицию для трека",()->activity.requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},709)));
+        StatisticsUi.add(root,StatisticsUi.button(activity,"Удалить все сохранённые треки",()->new android.app.AlertDialog.Builder(activity).setTitle("Удалить маршруты?").setMessage("Координаты поездок будут удалены. Расходы и журнал поездок сохранятся.").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{try(StatisticsStore s=new StatisticsStore(activity)){s.clearTracks();}Toast.makeText(activity,"Треки удалены",Toast.LENGTH_SHORT).show();}).show()));
         EditText electricity=StatisticsUi.input(activity,"Электричество · ₽/кВт·ч",(double)AppPreferences.get(activity).getFloat("electricity_price",6));
         EditText fuel=StatisticsUi.input(activity,"Бензин · ₽/л",(double)AppPreferences.get(activity).getFloat("fuel_price",60));
         StatisticsUi.addInput(root,"Домашний / AC тариф · ₽/кВт·ч",electricity);

@@ -53,14 +53,16 @@ final class StatisticsStore extends SQLiteOpenHelper {
         }
     }
     StatisticsStore(Context context) { this(context, "song_statistics.db"); }
-    StatisticsStore(Context context, String name) { super(context.getApplicationContext(), name, null, 6); }
+    StatisticsStore(Context context, String name) { super(context.getApplicationContext(), name, null, 7); }
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE journal (id INTEGER PRIMARY KEY, type TEXT NOT NULL, start INTEGER, end INTEGER, active INTEGER DEFAULT 0, km REAL DEFAULT 0, used REAL DEFAULT 0, recovered REAL DEFAULT 0, moving INTEGER DEFAULT 0, observed INTEGER DEFAULT 0, missing INTEGER DEFAULT 0, max REAL DEFAULT 0, engine INTEGER DEFAULT 0, electric_price REAL, fuel_price REAL, litres REAL, grid REAL, odometer REAL, full INTEGER DEFAULT 0, note TEXT DEFAULT '', fuel_start REAL, fuel_end REAL, fuel_invalid INTEGER DEFAULT 0, energy_start REAL, energy_end REAL, energy_invalid INTEGER DEFAULT 0, soc_start REAL, price_source TEXT DEFAULT 'настроенный тариф', charge_loss REAL DEFAULT 0, source TEXT DEFAULT 'launcher', source_id INTEGER, native_energy REAL, native_fuel REAL, hidden INTEGER DEFAULT 0, deleted INTEGER DEFAULT 0, power_missing INTEGER DEFAULT 0)");
         db.execSQL("CREATE UNIQUE INDEX journal_byd_id ON journal(source,source_id)");
         db.execSQL("CREATE INDEX journal_start ON journal(start)");
         createEvConsumption(db);
+        createTracks(db);
     }
     @Override public void onUpgrade(SQLiteDatabase db, int old, int version) {
+        if(old<7)createTracks(db);
         if (old < 2) {
             db.execSQL("ALTER TABLE journal ADD COLUMN fuel_start REAL");
             db.execSQL("ALTER TABLE journal ADD COLUMN fuel_end REAL");
@@ -87,6 +89,28 @@ final class StatisticsStore extends SQLiteOpenHelper {
     private void createEvConsumption(SQLiteDatabase db){
         db.execSQL("CREATE TABLE ev_consumption (id INTEGER PRIMARY KEY, trip_id INTEGER NOT NULL, at INTEGER NOT NULL, km REAL NOT NULL, kwh REAL NOT NULL, ms INTEGER NOT NULL)");
         db.execSQL("CREATE INDEX ev_consumption_at ON ev_consumption(at,id)");
+    }
+    private void createTracks(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE trip_track (trip_id INTEGER NOT NULL, at INTEGER NOT NULL, elapsed INTEGER NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, accuracy REAL NOT NULL, speed REAL, watts REAL, soc REAL, engine INTEGER, gap INTEGER NOT NULL, PRIMARY KEY(trip_id,at))");
+        db.execSQL("CREATE INDEX trip_track_at ON trip_track(at)");
+    }
+    synchronized void recordTrack(TripTrackPoint p){
+        ContentValues v=new ContentValues();v.put("trip_id",p.trip);v.put("at",p.at);v.put("elapsed",p.elapsed);v.put("lat",p.latitude);v.put("lon",p.longitude);v.put("accuracy",p.accuracy);
+        v.put("speed",p.speed);v.put("watts",p.watts);v.put("soc",p.soc);if(p.engine!=null)v.put("engine",p.engine?1:0);v.put("gap",p.breakBefore?1:0);
+        getWritableDatabase().insertWithOnConflict("trip_track",null,v,SQLiteDatabase.CONFLICT_IGNORE);
+    }
+    synchronized void pruneTracks(long now){getWritableDatabase().delete("trip_track","at<?",new String[]{Long.toString(now-30L*86400000)});}
+    synchronized void clearTracks(){getWritableDatabase().delete("trip_track",null,null);}
+    synchronized List<TripTrackPoint> track(Entry entry){
+        List<TripTrackPoint> result=new ArrayList<>();
+        // Native history can hide launcher journal rows; their actual GPS observations remain usable.
+        String selection=entry.nativeRecord()?"p.at>=? AND p.at<=?":"p.trip_id=?";
+        String[] args=entry.nativeRecord()?new String[]{""+entry.start,""+entry.end}:new String[]{""+entry.id};
+        String query="SELECT p.* FROM trip_track p JOIN journal j ON j.id=p.trip_id WHERE j.deleted=0 AND "+selection+" ORDER BY p.at,p.trip_id LIMIT 100000";
+        try(Cursor c=getReadableDatabase().rawQuery(query,args)){
+            while(c.moveToNext())result.add(new TripTrackPoint(l(c,"trip_id"),l(c,"at"),l(c,"elapsed"),d(c,"lat"),d(c,"lon"),d(c,"accuracy"),n(c,"speed"),n(c,"watts"),n(c,"soc"),c.isNull(i(c,"engine"))?null:l(c,"engine")==1,l(c,"gap")==1));
+        }
+        return result;
     }
     synchronized void recordEvConsumption(long trip,long at,double km,double kwh,long ms){
         if(trip<=0||ms<=0||!Double.isFinite(km)||!Double.isFinite(kwh)||km<0)return;
@@ -161,7 +185,16 @@ final class StatisticsStore extends SQLiteOpenHelper {
         getWritableDatabase().update("journal",v,"id=? AND active=0",new String[]{Long.toString(id)});
     }
     synchronized void delete(long id) {
-        ContentValues v=new ContentValues();v.put("deleted",1);getWritableDatabase().update("journal",v,"id=? AND active=0",new String[]{Long.toString(id)});
+        SQLiteDatabase db=getWritableDatabase();db.beginTransaction();
+        try{
+            try(Cursor c=db.rawQuery("SELECT start,end,source FROM journal WHERE id=? AND active=0",new String[]{""+id})){
+                if(c.moveToFirst()){
+                    if("byd".equals(c.getString(2)))db.delete("trip_track","at>=? AND at<=?",new String[]{""+c.getLong(0),""+c.getLong(1)});
+                    else db.delete("trip_track","trip_id=?",new String[]{""+id});
+                }
+            }
+            ContentValues v=new ContentValues();v.put("deleted",1);db.update("journal",v,"id=? AND active=0",new String[]{Long.toString(id)});db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
     }
     synchronized void updatePurchase(long id, double amount, double price, Double odo, boolean full) {
         ContentValues v=new ContentValues();v.put("litres",amount);v.put("fuel_price",price);

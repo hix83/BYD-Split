@@ -19,6 +19,8 @@ import java.util.Locale;
 
 final class VehicleDashboardView extends View {
     static final int ACTION_STATISTICS = 7;
+    static final int ACTION_TYRES = 8;
+    private final RectF[] tyreBounds={new RectF(),new RectF(),new RectF(),new RectF()};
     static final int ACTION_AUTO = 0;
     static final int ACTION_CLIMATE = 1;
     static final int ACTION_SEATS = 6;
@@ -253,6 +255,8 @@ final class VehicleDashboardView extends View {
         float left = (width - 1170f * scale) / 2;
         float sceneBaseTop = height * .275f;
         float top = sceneBaseTop - 18f;
+        float[][] tyreLabels={{664,881},{126,494},{1045,572},{620,150}};
+        for(int i=0;i<4;i++){float x=left+tyreLabels[i][0]*scale,y=top+tyreLabels[i][1]*scale;tyreBounds[i].set(x-90*scale,y-36*scale,x+90*scale,y+40*scale);}
         canvas.save();
         canvas.translate(left, top);
         canvas.scale(scale, scale);
@@ -490,6 +494,7 @@ final class VehicleDashboardView extends View {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+            for(RectF bounds:tyreBounds)if(bounds.contains(event.getX(),event.getY())){performClick();if(actionListener!=null)actionListener.onVehicleAction(ACTION_TYRES);return true;}
             if (event.getX() >= getWidth() * .05f && event.getX() <= getWidth() * .40f
                     && event.getY() >= getHeight() * .225f && event.getY() <= getHeight() * .28f) {
                 performClick();

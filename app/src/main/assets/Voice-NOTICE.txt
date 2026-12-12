@@ -1,0 +1,34 @@
+BYD Split voice assistant
+
+Architecture research: BYDMate v4.7.1 by AndyShaman
+https://github.com/AndyShaman/BYDMate
+New assistant implementation is written for BYD Split. Existing BYDMate-derived
+parts of the application retain their notices and license terms.
+
+sherpa-onnx 1.13.3: Copyright the sherpa-onnx authors, Apache License 2.0
+https://github.com/k2-fsa/sherpa-onnx
+See Voice-SHERPA-LICENSE.txt.
+
+ONNX Runtime: Copyright (c) Microsoft Corporation. All rights reserved.
+MIT License; see Voice-ONNX-Runtime-LICENSE.txt.
+https://github.com/microsoft/onnxruntime
+
+Apache Commons Compress 1.27.1: Copyright The Apache Software Foundation.
+Apache License 2.0; see Voice-SHERPA-LICENSE.txt for the license text.
+https://commons.apache.org/proper/commons-compress/
+
+The separately downloaded GigaAM v4 model is distributed at:
+https://github.com/AndyShaman/BYDMate/releases/tag/asr-gigaam-v4
+GigaAM: https://github.com/salute-developers/GigaAM
+Silero VAD: https://github.com/snakers4/silero-vad
+Model files are not included in this APK.
+
+Optional separately installed Russian speech model (not embedded in APK):
+Piper ru_RU-irina-medium-int8, converted and hosted by sherpa-onnx:
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models
+Original model and model card:
+https://huggingface.co/rhasspy/piper-voices/tree/main/ru/ru_RU/irina/medium
+The model card describes the RHVoice dataset license as Unknown.
+Included espeak-ng-data comes from eSpeak NG (GPLv3 or later):
+https://github.com/espeak-ng/espeak-ng
+Model and phonemizer data are installed separately.

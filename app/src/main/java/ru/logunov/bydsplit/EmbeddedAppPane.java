@@ -261,7 +261,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
         boolean wasMax = isMaxPane();
         String previousComponent = entry.component.flattenToString();
         voiceGestureGeneration++;
-        voiceState = VoiceState.IDLE;
+        setVoiceState(VoiceState.IDLE);
         if (wasMax) {
             SteeringAccessibilityService.setMaxChatOpen(false);
         }
@@ -286,7 +286,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
             AppEntry nextEntry, int pageIndex, int pageCount) {
         boolean wasMax = isMaxPane();
         voiceGestureGeneration++;
-        voiceState = VoiceState.IDLE;
+        setVoiceState(VoiceState.IDLE);
         if (wasMax) {
             SteeringAccessibilityService.setMaxChatOpen(false);
         }
@@ -884,7 +884,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
         deleteMode = true;
         deleteCardReady = false;
         voiceGestureGeneration++;
-        voiceState = VoiceState.IDLE;
+        setVoiceState(VoiceState.IDLE);
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         showDeleteIndicator();
         deleteBackdrop = new View(getContext());
@@ -1292,7 +1292,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
         released = true;
         voiceGestureGeneration++;
         appSwitchGeneration++;
-        voiceState = VoiceState.IDLE;
+        setVoiceState(VoiceState.IDLE);
         removeCallbacks(deleteHoldRunnable);
         pageIndicator.animate().cancel();
         clearTransitionSnapshot();
@@ -1311,6 +1311,8 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
         return "ru.oneme.app".equals(entry.component.getPackageName());
     }
 
+    boolean isMaxVoiceRecording(){return isMaxPane()&&(voiceState==VoiceState.RECORDING||voiceState==VoiceState.RECORDING_LOCKED||voiceState==VoiceState.PAUSING);}
+    private void setVoiceState(VoiceState next){voiceState=next;SongVoiceService.maxVoiceChanged();}
     void setVoiceRecording(boolean pressed) {
         if (virtualDisplay == null || !isMaxPane()
                 || interactiveGesture) {
@@ -1322,7 +1324,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
         int holdX = Math.max(0, startX - dp(16));
 
         if (pressed && voiceState == VoiceState.IDLE) {
-            voiceState = VoiceState.RECORDING;
+            setVoiceState(VoiceState.RECORDING);
             voiceHoldReady = false;
             int generation = ++voiceGestureGeneration;
             shellBridgeClient.injectSingleFingerMotion(
@@ -1343,13 +1345,13 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
             voiceGestureGeneration++;
             shellBridgeClient.injectSingleFingerMotion(
                     displayId, MotionEvent.ACTION_CANCEL, holdX, y);
-            voiceState = voiceHoldReady
-                    ? VoiceState.RECORDING_LOCKED : VoiceState.IDLE;
+            setVoiceState(voiceHoldReady
+                    ? VoiceState.RECORDING_LOCKED : VoiceState.IDLE);
             return;
         }
 
         if (pressed && voiceState == VoiceState.RECORDING_LOCKED) {
-            voiceState = VoiceState.PAUSING;
+            setVoiceState(VoiceState.PAUSING);
             shellBridgeClient.injectSingleFingerMotion(
                     displayId, MotionEvent.ACTION_DOWN, getWidth() / 2, y);
             return;
@@ -1358,12 +1360,12 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
         if (!pressed && voiceState == VoiceState.PAUSING) {
             shellBridgeClient.injectSingleFingerMotion(
                     displayId, MotionEvent.ACTION_UP, getWidth() / 2, y);
-            voiceState = VoiceState.AWAITING_SEND;
+            setVoiceState(VoiceState.AWAITING_SEND);
             return;
         }
 
         if (pressed && voiceState == VoiceState.AWAITING_SEND) {
-            voiceState = VoiceState.SENDING;
+            setVoiceState(VoiceState.SENDING);
             shellBridgeClient.injectSingleFingerMotion(
                     displayId, MotionEvent.ACTION_DOWN, startX, y);
             return;
@@ -1372,7 +1374,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
         if (!pressed && voiceState == VoiceState.SENDING) {
             shellBridgeClient.injectSingleFingerMotion(
                     displayId, MotionEvent.ACTION_UP, startX, y);
-            voiceState = VoiceState.IDLE;
+            setVoiceState(VoiceState.IDLE);
         }
     }
 
@@ -1394,7 +1396,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
         int y = Math.max(0, getHeight() - dp(24));
 
         if (longPress) {
-            voiceState = VoiceState.RECORDING;
+            setVoiceState(VoiceState.RECORDING);
             int generation = ++voiceGestureGeneration;
             int lockY = Math.max(0, y - dp(60));
             shellBridgeClient.injectSingleFingerMotion(
@@ -1423,7 +1425,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
         }
 
         if (voiceState == VoiceState.RECORDING_LOCKED) {
-            voiceState = VoiceState.PAUSING;
+            setVoiceState(VoiceState.PAUSING);
             tapVoiceAction(
                     displayId,
                     getWidth() / 2,
@@ -1433,7 +1435,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
             return;
         }
         if (voiceState == VoiceState.AWAITING_SEND) {
-            voiceState = VoiceState.CONFIRMING_SEND;
+            setVoiceState(VoiceState.CONFIRMING_SEND);
             int generation = ++voiceGestureGeneration;
             postDelayed(() -> {
                 if (generation != voiceGestureGeneration
@@ -1443,7 +1445,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
                         != displayId) {
                     return;
                 }
-                voiceState = VoiceState.SENDING;
+                setVoiceState(VoiceState.SENDING);
                 tapVoiceAction(
                         displayId,
                         startX,
@@ -1455,7 +1457,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
         }
         if (voiceState == VoiceState.CONFIRMING_SEND) {
             voiceGestureGeneration++;
-            voiceState = VoiceState.DELETING;
+            setVoiceState(VoiceState.DELETING);
             tapVoiceAction(
                     displayId,
                     dp(24),
@@ -1476,7 +1478,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
                     && virtualDisplay.getDisplay().getDisplayId() == displayId) {
                 shellBridgeClient.injectSingleFingerMotion(
                         displayId, MotionEvent.ACTION_UP, x, y);
-                voiceState = nextState;
+                setVoiceState(nextState);
             }
         }, 60);
     }
@@ -1490,7 +1492,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
         }
         shellBridgeClient.injectSingleFingerMotion(
                 displayId, MotionEvent.ACTION_UP, x, y);
-        voiceState = VoiceState.RECORDING_LOCKED;
+        setVoiceState(VoiceState.RECORDING_LOCKED);
     }
 
     private void sendVoiceGestureStep(int generation, int displayId,
@@ -1643,7 +1645,7 @@ final class EmbeddedAppPane extends FrameLayout implements SurfaceHolder.Callbac
                 sendMotion(event);
                 if (isMaxPane() && event.getY() >= getHeight() - dp(90)) {
                     voiceGestureGeneration++;
-                    voiceState = VoiceState.IDLE;
+                    setVoiceState(VoiceState.IDLE);
                 }
                 if (isMaxPane()
                         && Math.hypot(event.getX() - touchStartX,

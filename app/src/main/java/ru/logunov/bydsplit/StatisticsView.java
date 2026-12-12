@@ -19,7 +19,7 @@ final class StatisticsView extends LinearLayout {
     private boolean wide,roomy;
     private final List<Button> tabButtons=new ArrayList<>(), periodButtons=new ArrayList<>();
     private boolean active=true;
-    private final Runnable refresh=new Runnable(){public void run(){if(!active||!VehicleSleepController.get(activity).pollingAllowed())return;status.setText(AppPreferences.isDemoModeEnabled(activity)?"Эмулятор · реальная запись отключена":StatisticsService.status);show();postDelayed(this,5000);}};
+    private final Runnable refresh=new Runnable(){public void run(){if(!active||!VehicleSleepController.get(activity).pollingAllowed())return;status.setText(AppPreferences.isDemoModeEnabled(activity)?"Эмулятор · реальная запись отключена":StatisticsService.status+" · "+StatisticsService.trackStatus);show();postDelayed(this,5000);}};
     StatisticsView(Activity activity,Runnable close) { this(activity,close,0,30); }
     int selectedTab(){return tab;}
     int selectedPeriod(){return period;}
@@ -184,6 +184,7 @@ final class StatisticsView extends LinearLayout {
         }
         if(opened) {
             if(trip) {
+                StatisticsUi.add(card,StatisticsUi.button(activity,"Маршрут на карте",()->TripMapDialog.show(activity,e)));
                 label(card,n(e.km>=.1&&e.electricityKwh()!=null?e.electricityKwh()*100/e.km:null,"кВт·ч/100 км")+" · "+n(e.km>=.1&&e.fuelLitres()!=null?e.fuelLitres()*100/e.km:null,"л/100 км")+" · "+n(e.km>=.1&&e.cost()!=null?e.cost()/e.km:null,"₽/км"),18,primary());
                 costBar(card,e.electricityCost()==null?0:e.electricityCost(),e.fuelCost()==null?0:e.fuelCost());
                 label(card,"Электричество: "+n(e.electricityCost(),"₽")+" · "+n(e.electricPrice,"₽/кВт·ч"),16,electric());

@@ -36,11 +36,12 @@ public final class DtcBridge {
         try {
             owner=HelperLifetime.attach(args);
             final boolean erase=args.length==5&&"--erase".equals(args[0]);
+            final boolean tpms = args.length == 4 && "--tpms".equals(args[0]);
             final boolean firmware = args.length == 5 && "--firmware".equals(args[0]);
             final boolean read = firmware || args.length == 5 && "--read".equals(args[0]);
-            if (!erase && !read && args.length != 3) throw new IllegalArgumentException("Invalid diagnostic operation");
+            if (!erase && !read && !tpms && args.length != 3) throw new IllegalArgumentException("Invalid diagnostic operation");
             final int[] addressesToRead = read ? DtcProtocol.parseScanAddresses(args[1]) : DtcProtocol.ADDRESSES;
-            HelperLifetime.limit(erase ? 125_000 : DtcProtocol.scanBudget(addressesToRead.length) + 5_000);
+            HelperLifetime.limit(tpms ? 35_000 : erase ? 125_000 : DtcProtocol.scanBudget(addressesToRead.length) + 5_000);
             RandomAccessFile lockFile=new RandomAccessFile("/data/local/tmp/byd-split-dtc.lock","rw");
             FileLock lock=lockFile.getChannel().tryLock();
             if(lock==null){emit(new JSONObject().put("kind","finished").put("state","UNAVAILABLE").put("reason","diag_busy"));HelperLifetime.exit();return;}
@@ -57,6 +58,12 @@ public final class DtcBridge {
                     int model=read(1001,1087373328);
                     if(model<=0||model==255||model==65535)try{model=Integer.parseInt(property("persist.sys.AutoType"));}catch(Exception ignored){model=0;}
                     final int modelCode=model;
+                    if(tpms){
+                        if (modelCode != 161 || !legacyFirmware()) throw new IllegalStateException("TPMS transport unsupported");
+                        TpmsReader reader=new TpmsReader(device,new DtcScanner.Clock(){public long now(){return SystemClock.elapsedRealtime();}public void sleep(long ms)throws Exception{Thread.sleep(ms);}},()->property("sys.diagmgrsrv.task_bk"),()->read(1011,555745336),()->readPowerAllowed(),legacyFirmware());
+                        TpmsReader.Result r=reader.run();JSONArray slots=new JSONArray();for(byte[] slot:r.slots)slots.put(DtcProtocol.hex(slot));
+                        emit(new JSONObject().put("kind","finished").put("mode","tpms").put("state",r.state).put("reason",r.reason).put("identity",DtcProtocol.hex(r.identity)).put("dtc",DtcProtocol.hex(r.dtc)).put("slots",slots).put("at",System.currentTimeMillis()).put("model",modelCode));return;
+                    }
                     if(erase){
                         String[] parts=args[1].split(",",-1);int[] addresses=new int[parts.length];
                         for(int i=0;i<parts.length;i++)addresses[i]=Integer.parseInt(parts[i],16);

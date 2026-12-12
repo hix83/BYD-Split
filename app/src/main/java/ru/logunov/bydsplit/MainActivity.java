@@ -83,6 +83,43 @@ public final class MainActivity extends Activity {
     private View internalPage;
     private String internalPageName = "";
     private SettingsView settingsView;
+    private VoiceAssistant voiceAssistant;
+
+    static Activity songBubbleHost() {
+        MainActivity activity = currentActivity.get();
+        return activity != null && activity.resumed ? activity : null;
+    }
+
+    static void openVoiceAssistant() {
+        MainActivity a=currentActivity.get();
+        if(a!=null&&a.resumed) {
+            if(a.voiceAssistant==null)a.voiceAssistant=new VoiceAssistant(a,a::executeVoiceUi);
+            a.voiceAssistant.show();
+        }
+    }
+    static String executeVoiceFromService(VoiceCommands.Command command){
+        MainActivity a=currentActivity.get();return a!=null&&a.resumed?a.executeVoiceUi(command):"Для открытия экрана вернитесь в лаунчер BYD Split";
+    }
+    static boolean isMaxVoiceRecording(){MainActivity a=currentActivity.get();if(a==null)return false;for(EmbeddedAppPane pane:a.activePanes)if(pane.isMaxVoiceRecording())return true;return false;}
+    static boolean isManualVoiceVisible(){MainActivity a=currentActivity.get();return a!=null&&a.voiceAssistant!=null&&a.voiceAssistant.isVisible();}
+    private String executeVoiceUi(VoiceCommands.Command c) {
+        switch(c.action) {
+            case CLIMATE: openComfort(false); break;
+            case SEATS: openComfort(true); break;
+            case BATTERY: openBatteryDetails(); break;
+            case TRIPS: openStatistics(); break;
+            case SETTINGS: openSettings(); break;
+            case CAR: closeInternalPage(true); showVehicleDashboard(true); break;
+            case MUSIC: activateQuickApp(quickMusicApp); break;
+            case MESSAGES: activateQuickApp(quickMaxApp); break;
+            case CAMERA: showParkingCamera(); break;
+            case TYRES: VehicleToolsDialog.tyres(this); break;
+            case WIPERS: VehicleToolsDialog.wipers(this); return "Открываю дворники. Проверьте поддержку и подтвердите движение кнопкой на экране";
+            case CANCEL: return "Отменено";
+            default: return "Команда недоступна";
+        }
+        return "Открываю";
+    }
 
     @Override protected void attachBaseContext(android.content.Context base) {
         super.attachBaseContext(ThemeMode.wrap(base));
@@ -199,6 +236,9 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        StatisticsService.enableLocation(this);
+        SongVoiceService.sync(this);
+        SongVoiceService.onLauncherResumed();
         if (classicMusicGlow != null) classicMusicGlow.setActive(!DockConfiguration.dynamic(this));
         if (dynamicDock != null) dynamicDock.setActive(DockConfiguration.dynamic(this));
         BatteryWatchService.sync(this);
@@ -332,6 +372,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        SongVoiceService.onLauncherPaused();
+        DialogScope.close(this);
+        if(voiceAssistant!=null)voiceAssistant.stop();
         vehicleTelemetryController.stop();
         if (classicMusicGlow != null) classicMusicGlow.setActive(false);
         if (dynamicDock != null) dynamicDock.setActive(false);
@@ -352,6 +395,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if(voiceAssistant!=null)voiceAssistant.close();
         if(sleepController!=null)sleepController.removeListener(this);
         if (helperSession != null) helperSession.close();
         // A recreated activity may already own a replacement session.
@@ -465,7 +509,15 @@ public final class MainActivity extends Activity {
         }
         // A short click has no action while MAX is idle, but it still belongs
         // to MAX while a chat is open and must not launch BYD Voice.
-        return maxChatOpen && !longPress;
+        if(maxChatOpen && !longPress)return true;
+        if(!longPress&&activity.resumed&&AppPreferences.get(activity).getBoolean(VoiceAssistant.ENABLED,false)) {
+            activity.runOnUiThread(()->{
+                if(activity.voiceAssistant==null)activity.voiceAssistant=new VoiceAssistant(activity,activity::executeVoiceUi);
+                activity.voiceAssistant.toggle();
+            });
+            return true;
+        }
+        return false;
     }
 
     private void render() {
@@ -952,6 +1004,7 @@ public final class MainActivity extends Activity {
     }
 
     private void handleVehicleAction(int action) {
+        if(action==VehicleDashboardView.ACTION_TYRES){VehicleToolsDialog.tyres(this);return;}
         if (action == VehicleDashboardView.ACTION_STATISTICS) { toggleInternalPage("statistics", this::openStatistics); return; }
         if (action == VehicleDashboardView.ACTION_BATTERY_DETAILS || action == VehicleDashboardView.ACTION_TECH_DETAILS) {
             boolean technical=action==VehicleDashboardView.ACTION_TECH_DETAILS;
@@ -1049,6 +1102,8 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions,
                                            int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if(requestCode==VoiceAssistant.MICROPHONE_PERMISSION)SongVoiceService.sync(this);
+        if(requestCode==709)StatisticsService.enableLocation(this);
         if (requestCode == MusicGlowView.PERMISSION_REQUEST) {
             boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             preferences.edit().putBoolean(MusicGlowView.ENABLED, granted).apply();

@@ -8,6 +8,27 @@ import java.util.concurrent.*;
 /** Foreground telemetry journal, independent of which launcher pane is visible. */
 public final class StatisticsService extends Service {
     static final String ENABLED = "statistics_enabled";
+    static final String TRACK_ENABLED="trip_track_enabled", LOCATION_ACTION="ru.logunov.bydsplit.TRACK_LOCATION";
+    static volatile String trackStatus="Трек: ожидание геопозиции";
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private android.location.LocationManager locations;
+    private volatile android.location.Location lastFix;
+    private volatile boolean trackWanted;
+    private boolean locationForeground,locationSubscribed;
+    private long lastPrune;
+    private final TripTrackPolicy trackPolicy=new TripTrackPolicy();
+    private android.app.Notification notification;
+    private final android.location.LocationListener locationListener=new android.location.LocationListener(){
+        public void onLocationChanged(android.location.Location fix){lastFix=new android.location.Location(fix);}
+        public void onProviderDisabled(String provider){lastFix=null;trackStatus="Трек: GPS выключен";}
+        public void onProviderEnabled(String provider){}
+        public void onStatusChanged(String provider,int status,Bundle extras){}
+    };
+    /** Called only by a visible activity; background restart must not promote a location FGS. */
+    static void enableLocation(android.app.Activity activity){
+        if(AppPreferences.get(activity).getBoolean(ENABLED,true)&&!AppPreferences.isDemoModeEnabled(activity))
+            activity.startForegroundService(new Intent(activity,StatisticsService.class).setAction(LOCATION_ACTION));
+    }
     private ScheduledExecutorService worker;
     private ScheduledFuture<?> polling;
     private VehicleSleepController sleep;
@@ -37,9 +58,13 @@ public final class StatisticsService extends Service {
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel("trip_journal","Учёт поездок",NotificationManager.IMPORTANCE_LOW));
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).putExtra("open_statistics",true),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-        startForeground(41,new Notification.Builder(this,"trip_journal").setSmallIcon(R.drawable.ui7_tech)
+        notification=new Notification.Builder(this,"trip_journal").setSmallIcon(R.drawable.ui7_tech)
                 .setContentTitle("BYD Split · учёт поездок").setContentText("Поездки и зарядки сохраняются на устройстве")
-                .setContentIntent(open).setOngoing(true).build());
+                .setContentIntent(open).setOngoing(true).build();
+        if(Build.VERSION.SDK_INT>=34)startForeground(41,notification,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        else if(Build.VERSION.SDK_INT>=29)startForeground(41,notification,0);
+        else startForeground(41,notification);
+        locations=getSystemService(android.location.LocationManager.class);
         store=new StatisticsStore(this);
         long now=System.currentTimeMillis();
         for(StatisticsStore.Entry e:store.list(0))if(e.active&&e.type.equals("trip")&&now>=e.end&&now-e.end<=120000){trip=e.resume();tripId=e.id;lastGood=e.end;session.resume(e.end);break;}
@@ -56,13 +81,47 @@ public final class StatisticsService extends Service {
             worker.execute(()->{finishAll("Машина выключена · наблюдение приостановлено",false);latest=null;lastSampleAt=0;status="Машина спит · ожидание включения или зарядки";});
         }
     }
-    @Override public int onStartCommand(Intent intent,int flags,int id){return START_STICKY;}
+    @Override public int onStartCommand(Intent intent,int flags,int id){
+        if(intent!=null&&LOCATION_ACTION.equals(intent.getAction())){
+            boolean granted=checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if(granted&&AppPreferences.get(this).getBoolean(TRACK_ENABLED,true)){
+                try{
+                    if(Build.VERSION.SDK_INT>=29)startForeground(41,notification,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION|(Build.VERSION.SDK_INT>=34?android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE:0));
+                    locationForeground=true;
+                }catch(SecurityException e){trackStatus="Трек: откройте лаунчер для доступа к геопозиции";}
+            }else trackStatus=granted?"Запись треков выключена":"Трек: разрешите точную геопозицию";
+            syncLocation();
+        }
+        return START_STICKY;
+    }
+    private void syncLocation(){
+        boolean want=trackWanted&&locationForeground&&AppPreferences.get(this).getBoolean(TRACK_ENABLED,true);
+        if(!want){if(locationSubscribed)locations.removeUpdates(locationListener);locationSubscribed=false;lastFix=null;return;}
+        if(locationSubscribed)return;
+        try{
+            if(!locations.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)){trackStatus="Трек: GPS выключен";return;}
+            locations.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER,3000,0,locationListener,Looper.getMainLooper());
+            locationSubscribed=true;trackStatus="Трек: ожидание GPS";
+        }catch(SecurityException|IllegalArgumentException e){trackStatus="Трек: нет доступа к GPS";}
+    }
+    private void recordTrack(StatisticsSample sample,long now){
+        trackWanted=trip!=null&&session.evidence&&!sample.charging&&sleep.pollingAllowed()&&AppPreferences.get(this).getBoolean(TRACK_ENABLED,true);
+        main.post(this::syncLocation);
+        if(!trackWanted){trackPolicy.gap();return;}
+        android.location.Location fix=lastFix;
+        if(fix==null){trackPolicy.gap();return;}
+        TripTrackPoint point=trackPolicy.accept(tripId,now,SystemClock.elapsedRealtime(),fix.getElapsedRealtimeNanos()/1000000,
+                fix.getLatitude(),fix.getLongitude(),fix.hasAccuracy()?fix.getAccuracy():Double.NaN,sample.speed,sample.watts,sample.soc,sample.engineKnown?sample.engine:null);
+        if(point!=null){store.recordTrack(point);trackStatus="Трек записывается · GPS ±"+Math.round(point.accuracy)+" м";}
+        else if(SystemClock.elapsedRealtime()-fix.getElapsedRealtimeNanos()/1000000>15000)trackStatus="Трек: потеря GPS, участок будет разорван";
+    }
     private void poll() {
         try {
             if(!sleep.pollingAllowed())return;
             polls++;
             if(!AppPreferences.get(this).getBoolean(ENABLED,true)||AppPreferences.isDemoModeEnabled(this)){stopSelf();return;}
             long now=System.currentTimeMillis();
+            if(now-lastPrune>=86400000||now<lastPrune){store.pruneTracks(now);lastPrune=now;}
             LocalAdbManager adb=LocalAdbManager.forStatistics(this);
             if(now-lastHistory>=60000){
                 lastHistory=now;
@@ -75,6 +134,7 @@ public final class StatisticsService extends Service {
             if(!sleep.pollingAllowed())return;
             now=System.currentTimeMillis();
             if(sample==null) {
+                trackPolicy.gap();
                 breakEvObservation();
                 status="Нет телеметрии · ожидание ADB";
                 if(lastGood>0&&now-lastGood>120000) finishAll("Потеря связи · поездка неполная",true);
@@ -100,6 +160,7 @@ public final class StatisticsService extends Service {
 
             }
             if(trip!=null&&!running&&!sample.charging)finishTrip("Выключение машины подтверждено · конец по последнему рабочему показанию",false);
+            recordTrack(sample,now);
             if(sample.charging) {
                 chargeIdleSamples=0;
                 if(charge==null){charge=new TripAccumulator();chargeId=begin("charge",now,sample);}
@@ -116,7 +177,7 @@ public final class StatisticsService extends Service {
             status=sample.watts==null&&sample.lifetimeElectricityKwh==null?"Нет показаний мощности и BMS · энергия неполная":trip!=null?(sample.speed!=null&&sample.speed>1?"Записывается поездка · BMS":"Записывается расход на стоянке · BMS"):charge!=null?"Записывается зарядка":"Машина выключена · ожидание включения или зарядки";
             if (sample.watts == null && sample.lifetimeElectricityKwh != null) status += " · шаг 0,1 кВт·ч";
             if (trip != null) status += sample.lifetimeFuelLitres == null ? " · счётчик топлива недоступен" : trip.fuel.invalid ? " · сбой счётчика топлива" : " · топливо: авто";
-        } catch(Exception error) {evIntegrator.reset();android.util.Log.w("BYD_STATISTICS","Journal read failed",error);status="Не удалось прочитать телеметрию";}
+        } catch(Exception error) {trackPolicy.gap();evIntegrator.reset();android.util.Log.w("BYD_STATISTICS","Journal read failed",error);status="Не удалось прочитать телеметрию";}
     }
     private void learnEv(StatisticsSample sample,long now){
         if(trip==null){breakEvObservation();return;}
@@ -145,6 +206,7 @@ public final class StatisticsService extends Service {
                 type.equals("charge")?preferences.getFloat("charge_loss_percent",0):0);
     }
     private void finishTrip(String note,boolean incomplete) {
+        trackWanted=false;lastFix=null;trackPolicy.reset();main.post(this::syncLocation);
         breakEvObservation();
         if(trip==null)return;
         if(incomplete){trip.missingMs+=1000;trip.fuel.loseClosingEdge();trip.electricity.loseClosingEdge();}
@@ -155,6 +217,7 @@ public final class StatisticsService extends Service {
         if(charge!=null){if(incomplete)charge.missingMs+=1000;store.checkpoint(chargeId,charge,false,note);charge=null;}
     }
     @Override public void onDestroy() {
+        trackWanted=false;main.removeCallbacksAndMessages(null);if(locations!=null)locations.removeUpdates(locationListener);locationSubscribed=false;lastFix=null;
         if(sleep!=null)sleep.removeListener(this);
         if(polling!=null)polling.cancel(false);
         if(worker!=null) {

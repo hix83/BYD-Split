@@ -12,4 +12,6 @@
     <string name="bridge_unavailable">Не удалось восстановить приложение. Нажмите его кнопку, чтобы повторить попытку. Если ошибка повторяется, проверьте подключение ADB.</string>
     <string name="accessibility_service_label">Кнопка микрофона BYD Split</string>
     <string name="accessibility_service_description">Передаёт кнопку микрофона на руле в открытый чат MAX.</string>
+    <string name="song_listening">Слушаю команду</string>
+    <string name="song_executing">Выполняю…</string>
 </resources>

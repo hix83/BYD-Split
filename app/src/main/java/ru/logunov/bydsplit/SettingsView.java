@@ -36,6 +36,7 @@ final class SettingsView extends LinearLayout
     private TextView steeringStatus;
     private TextView adbRestoreStatus;
     private TextView musicGlowStatus;
+    private TextView songVoiceStatus;
     private Switch musicGlowSwitch;
     private LinearLayout settingsRoot;
     private ScrollView generalScroll;
@@ -51,6 +52,7 @@ final class SettingsView extends LinearLayout
         @Override public void run() {
             if (adbRestoreStatus != null) adbRestoreStatus.setText(AdbRecovery.get(getContext()).status());
             if (musicGlowStatus != null) musicGlowStatus.setText(MusicGlowView.status(getContext()));
+            if (songVoiceStatus != null) songVoiceStatus.setText(SongVoiceService.status);
             if (isAttachedToWindow()) postDelayed(this, 1000);
         }
     };
@@ -107,7 +109,7 @@ final class SettingsView extends LinearLayout
         tabs.setGravity(Gravity.TOP);
         tabs.setPadding(0, dp(20), dp(12), 0);
         FrameLayout content = new FrameLayout(activity);
-        String[] labels = {"Экран и тема", "Кнопка руля", "Музыка и MAX", "Камера", "Места", "Автоматизации", "Поездки и тарифы", "Система", "Интеграции"};
+        String[] labels = {"Экран и тема", "Кнопка руля", "Музыка и MAX", "Камера", "Места", "Автоматизации", "Поездки и тарифы", "Система", "Интеграции", "Помощник"};
         for (int index = 0; index < labels.length; index++) {
             Button tab = actionButton(labels[index]);
             tab.setTag(index);
@@ -166,10 +168,55 @@ final class SettingsView extends LinearLayout
                 : page == 5 ? new TemperatureAutomationView(activity)
                 : page == 6 ? new StatisticsSettingsView(activity)
                 : page == 8 ? new IntegrationsSettingsView(activity)
+                : page == 9 ? createVoicePage()
                 : createGeneralPage(page);
         host.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         refreshDockInsets();
+    }
+
+    private View createVoicePage() {
+        ScrollView scroll=new ScrollView(activity);
+        LinearLayout body=new LinearLayout(activity);body.setOrientation(VERTICAL);body.setPadding(dp(16),dp(16),dp(16),dp(16));scroll.addView(body);
+        body.addView(text("Голосовой помощник · бета",22,ThemePalette.text(activity)));
+        body.addView(text("Распознавание и команды ещё дорабатываются. Модели речи можно скачать из окна помощника.",16,getColor(R.color.text_secondary)));
+        Switch enabled=new Switch(activity);enabled.setText("Включить помощника BYD Split");enabled.setTextColor(ThemePalette.text(activity));
+        enabled.setChecked(AppPreferences.get(activity).getBoolean(VoiceAssistant.ENABLED,false));
+        enabled.setOnCheckedChangeListener((b,on)->{AppPreferences.get(activity).edit().putBoolean(VoiceAssistant.ENABLED,on).apply();SongVoiceService.sync(activity);});body.addView(enabled);
+        Switch wake=new Switch(activity);wake.setText("Слушать «Сон» без кнопки руля");wake.setTextColor(ThemePalette.text(activity));
+        wake.setChecked(AppPreferences.get(activity).getBoolean(SongVoiceService.ENABLED,false));
+        wake.setOnCheckedChangeListener((b,on)->{
+            AppPreferences.get(activity).edit().putBoolean(SongVoiceService.ENABLED,on).apply();
+            if(on){AppPreferences.get(activity).edit().putBoolean(VoiceAssistant.ENABLED,true).apply();enabled.setChecked(true);
+                if(activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)activity.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},VoiceAssistant.MICROPHONE_PERMISSION);
+            }
+            SongVoiceService.sync(activity);
+        });body.addView(wake);
+        songVoiceStatus=text(SongVoiceService.status,14,getColor(R.color.text_secondary));body.addView(songVoiceStatus);
+        body.addView(text("Скажите одной фразой: «Сон, дворники в сервисное положение», «Сон, верни дворники на место», «Сон, включи подогрев». Подогрев без уточнения — водительское сиденье, уровень 1. Команды выполняются автоматически с проверками автомобиля. Микрофон освобождается при сне машины, звонке и голосовой записи MAX. Фразы без обращения «Сон» остаются на устройстве и не отправляются ИИ.",16,getColor(R.color.text_secondary)));
+        Switch spoken=new Switch(activity);spoken.setText("Озвучивать ответы");spoken.setTextColor(ThemePalette.text(activity));
+        spoken.setChecked(AppPreferences.get(activity).getBoolean("voice_spoken_answers",true));spoken.setOnCheckedChangeListener((b,on)->AppPreferences.get(activity).edit().putBoolean("voice_spoken_answers",on).apply());body.addView(spoken);
+        Button open=actionButton("Открыть помощника");open.setOnClickListener(v->MainActivity.openVoiceAssistant());body.addView(open);
+        Button connection=actionButton("Подключение ИИ-агента");connection.setOnClickListener(v->showVoiceAgentConnection());body.addView(connection);
+        body.addView(text("Русская речь распознаётся локально моделью GigaAM v4. При первом запуске скачайте 153 МБ. Для озвучки используется установленный русский голос.\n\nКороткое нажатие назначенной кнопки руля открывает или закрывает помощника. В чате MAX сохраняется управление сообщениями. Кнопка руля сразу начинает прослушивание; в окне можно нажать «Говорить».\n\nПримеры команд:\nВключи климат\nПоставь температуру на 22\nПоставь вентилятор на 3\nВключи подогрев водителя\nВыключи вентиляцию пассажира\nВключи подогрев руля\nОткрой шторку\nЗакрой люк\nОткрой окно водителя\nЗакрой все окна\nОткрой багажник\nКакой заряд батареи\nСколько бензина\nОткрой музыку\nПокажи поездки\nОткрой камеры\n\nБез кнопки скажите «Сон», «Сонг» или «Сунь», затем команду. Окна, люк, шторка и задний багажник управляются на стоянке в P. Также можно сказать «Сон», сделать паузу и произнести команду в течение 5 секунд. Для свободных фраз подключите ИИ-агента своим ключом.",16,getColor(R.color.text_secondary)));
+        return scroll;
+    }
+
+    private void showVoiceAgentConnection() {
+        VoiceAgentConfig config=new VoiceAgentConfig(activity);
+        LinearLayout form=new LinearLayout(activity);form.setOrientation(VERTICAL);form.setPadding(dp(20),dp(10),dp(20),dp(10));
+        Switch enabled=new Switch(activity);enabled.setText("Передавать свободные запросы ИИ");enabled.setChecked(config.enabled());form.addView(enabled);
+        TextView help=new TextView(activity);help.setText("Локальные команды остаются в машине. Остальные фразы, история этого диалога и результаты запрошенных команд передаются выбранному серверу. Нужен ваш API-ключ и модель с поддержкой инструментов. Адрес указывается целиком, до chat/completions.");form.addView(help);
+        EditText url=new EditText(activity);url.setSingleLine(true);url.setHint("HTTPS-адрес");url.setText(config.url());form.addView(url);
+        EditText model=new EditText(activity);model.setSingleLine(true);model.setHint("ID модели из кабинета провайдера");model.setText(config.model());form.addView(model);
+        EditText key=new EditText(activity);key.setSingleLine(true);key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);key.setHint("Новый API-ключ; пусто — сохранить прежний");form.addView(key);
+        TextView status=new TextView(activity);form.addView(status);
+        ScrollView scroll=new ScrollView(activity);scroll.addView(form);
+        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("ИИ-агент").setView(scroll).setPositiveButton("Сохранить",null).setNeutralButton("Удалить ключ",(d,w)->config.clear()).setNegativeButton("Отмена",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            try{config.save(url.getText().toString().trim(),model.getText().toString(),key.getText().toString().trim(),enabled.isChecked());key.setText("");dialog.dismiss();Toast.makeText(activity,"Подключение сохранено. Проверка — первым запросом к агенту.",Toast.LENGTH_LONG).show();}
+            catch(Exception e){status.setText(e instanceof IllegalArgumentException?e.getMessage():"Не удалось сохранить подключение");}
+        }));dialog.show();
     }
 
     private View createGeneralPage(int page) {
@@ -197,6 +244,12 @@ final class SettingsView extends LinearLayout
         titleParams.setMarginStart(0);
         header.addView(title, titleParams);
         root.addView(header);
+
+        if(page==7){
+            LinearLayout tools=card();tools.addView(sectionTitle("Колёса и обслуживание"));
+            Button tyres=actionButton("Датчики колёс · ID и комплекты");tyres.setOnClickListener(v->VehicleToolsDialog.tyres(activity));addWithTop(tools,tyres,8);
+            Button wipers=actionButton("Сервисное положение дворников");wipers.setOnClickListener(v->VehicleToolsDialog.wipers(activity));addWithTop(tools,wipers,8);addWithTop(root,tools,12);
+        }
 
         if (page == 0) {
         LinearLayout layoutCard = card();

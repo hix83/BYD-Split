@@ -27,6 +27,7 @@ final class DtcScanController {
     void addListener(Runnable listener){listeners.add(listener);listener.run();refreshSavedDescriptions();}
     void removeListener(Runnable listener){listeners.remove(listener);if(listeners.isEmpty())cancel();}
     private void publish(){for(Runnable r:new ArrayList<>(listeners))r.run();}
+    void toolsChanged() { publish(); }
     void start() { start(false, false); }
     void scanAllAddresses() { start(true, false); }
     void scanFirmware() { start(true, true); }
@@ -78,6 +79,7 @@ final class DtcScanController {
     }
 
     private void start(boolean fullScan, boolean firmware){
+        if (VehicleToolsController.diagnosticActive) return;
         if (running) return;
         if (AppPreferences.isDemoModeEnabled(context)) {
             if (firmware) demoFirmware = firmwareExample();
@@ -200,6 +202,7 @@ final class DtcScanController {
     private InputStreamReader open(String name)throws Exception{return new InputStreamReader(context.getAssets().open("dtc/"+name+".tsv"),java.nio.charset.StandardCharsets.UTF_8);}
     int[] eligible(){return DtcReport.eligible(displayedReport(),System.currentTimeMillis());}
     void erase(int[] targets){
+        if (VehicleToolsController.diagnosticActive) return;
         if(running)return;
         Set<Integer> eligible=new HashSet<>();for(int a:eligible())eligible.add(a);
         Set<Integer> unique=new HashSet<>();

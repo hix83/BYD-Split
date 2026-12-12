@@ -1,0 +1,18 @@
+TPMS and wiper service protocol research / adaptations:
+Copyright AndyShaman (https://github.com/AndyShaman/BYDMate)
+
+TpmsProtocol slot/status/DTC parsing and WiperService feature addresses and
+support/state values are adapted from BYDMate v4.7.1 (release 780861d):
+app/src/main/kotlin/com/bydmate/app/helper/dtc/TpmsWire.kt
+app/src/main/kotlin/com/bydmate/app/data/tpms/TyreSets.kt
+app/src/main/kotlin/com/bydmate/app/data/vehicle/WiperServiceChannel.kt
+app/src/main/kotlin/com/bydmate/app/data/vehicle/WriteAllowlist.kt
+
+These adaptations are covered by PolyForm Noncommercial License 1.0.0.
+Full license: BYDMate-LICENSE.txt in the APK assets.
+Required Notice: Copyright AndyShaman (https://github.com/AndyShaman/BYDMate)
+
+The local trip recorder and map UI are separate BYD Split implementations.
+Leaflet's BSD-2-Clause license is included in maps/LICENSE.txt.
+Map data: OpenStreetMap contributors, ODbL.
+https://www.openstreetmap.org/copyright
